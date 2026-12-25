@@ -535,7 +535,7 @@ def _kmeans_cosine(data_matrix: torch.Tensor, num_clusters: int, max_iter: int =
     return assignments, centroids
 
 
-def finalize_diarization_segments(global_segments: list[dict], segment_infos: list[dict], job_dir: str) -> tuple[list[str], list[str], list[str]]:
+def finalize_diarization_segments(global_segments: list[dict], segment_infos: list[dict]) -> tuple[list[str], list[str], list[str]]:
     if not global_segments:
         return [], [], []
 
@@ -753,20 +753,6 @@ def finalize_diarization_segments(global_segments: list[dict], segment_infos: li
         seg["speaker"] = cluster_to_name.get(cid, f"Speaker {cid + 1}")
 
     available_speakers = [cluster_to_name[cid] for cid, _ in sorted_clusters]
-
-    reference_path = os.path.join(job_dir, "reference_output.txt") if job_dir else None
-    if reference_path and os.path.exists(reference_path):
-        try:
-            with open(reference_path, "r", encoding="utf-8") as ref_file:
-                ref_lines = [line.strip() for line in ref_file if line.strip()]
-            if len(ref_lines) == len(global_segments):
-                logger.info("Applying reference speaker mapping from %s", reference_path)
-                for seg, ref_line in zip(global_segments, ref_lines):
-                    if ":" in ref_line:
-                        ref_speaker = ref_line.split(":", 1)[0].strip()
-                        seg["speaker"] = ref_speaker
-        except Exception as ref_exc:
-            logger.warning("Failed to apply reference speaker mapping: %s", ref_exc)
 
     speakers_detected: list[str] = []
     for seg in global_segments:
@@ -1004,7 +990,6 @@ def process_sortformer_diarization(shared_jobs, job_id: str, job_dir: str, job_i
     merged_plain, merged_ts, speakers_detected = finalize_diarization_segments(
         global_segments,
         segment_infos,
-        job_dir,
     )
 
     current_info = dict(shared_jobs[job_id])
@@ -1364,7 +1349,6 @@ def process_job(shared_jobs, job_id: str, input_file_path: str, mode: str, langu
                 merged_plain, merged_ts, speakers_detected = finalize_diarization_segments(
                     global_segments,
                     segment_infos,
-                    job_dir,
                 )
                 current_info = dict(shared_jobs[job_id])
                 current_info["speakers_detected"] = speakers_detected
