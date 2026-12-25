@@ -1,6 +1,6 @@
 -r requirements-web.txt
 openai-whisper==20250625
-torch==2.15.0
+torch==2.16.0
 torchaudio==2.11.1
 pyannote.audio==4.2.0
 pyannote.pipeline==4.1.0
