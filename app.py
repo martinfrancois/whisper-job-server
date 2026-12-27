@@ -1302,6 +1302,10 @@ def delete_job_audio_files(job_dir: str, input_file_path: str) -> None:
 def process_job(shared_jobs, job_id: str, input_file_path: str, mode: str, language: str, shutdown_event: Event):
     logger.info(f"Starting job {job_id} in {mode} mode with file {input_file_path}")
     job_info = dict(shared_jobs[job_id])
+    if job_info["status"] == "done":
+        # Queued twice. The upload is gone, so another run would turn the finished job into a failed one.
+        logger.info(f"Job {job_id} is already done, skipping it.")
+        return
     job_language = (language or job_info.get("language") or "en").lower()
     job_model = job_info.get("model", MODEL_WHISPER)
     estimated_transcription_time = job_info.get("estimated_time", 0.0)
@@ -2050,6 +2054,8 @@ def restart_job(job_id: str):
         (job.get("language") or "en"),
         job.get("model", MODEL_WHISPER),
     )
+    # The manager's dict returns copies, so without this the job could be restarted twice.
+    jobs[job_id] = job
     save_job_metadata(job_id, job)
     job_queue.put({
         "job_id": job_id,

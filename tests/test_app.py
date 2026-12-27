@@ -373,6 +373,14 @@ def test_delete_job_audio_files_removes_segments_and_keeps_transcripts(app, tmp_
 def test_failed_job_keeps_upload_for_restart(fake_ml_stack, client, monkeypatch):
     app = fake_ml_stack
 
+    class ManagerDict(dict):
+        """Returns copies like the multiprocessing manager's dict the server uses."""
+
+        def __getitem__(self, key):
+            return dict(super().__getitem__(key))
+
+    monkeypatch.setattr(app, "jobs", ManagerDict())
+
     def fail_to_load(name):
         raise RuntimeError("model unavailable")
 
@@ -386,10 +394,16 @@ def test_failed_job_keeps_upload_for_restart(fake_ml_stack, client, monkeypatch)
     assert os.path.exists(queued["file_location"])
 
     assert client.get(f"/restart/{job_id}").status_code == 200
+    assert client.get(f"/restart/{job_id}").status_code == 400
     queued = app.job_queue.get_nowait()
     app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
     assert app.jobs[job_id]["status"] == "done", app.jobs[job_id].get("error")
     assert not os.path.exists(queued["file_location"])
+
+    # A second run of the same job, for example after two restarts at the same moment.
+    app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
+    assert app.jobs[job_id]["status"] == "done"
+    assert client.get(f"/download/{job_id}/without").status_code == 200
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
