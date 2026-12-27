@@ -236,7 +236,7 @@ If you set `WHISPER_JOB_SERVER_TOKEN`, every request that creates, restarts or r
 
 To expose the server beyond the machine, put it behind a reverse proxy that authenticates users and terminates TLS, and point the proxy at the loopback address. Do not set `WHISPER_JOB_SERVER_HOST=0.0.0.0` on a network you do not control.
 
-Uploaded files are stored under a server-generated name, never under the name the client sent, and uploads are capped by `WHISPER_JOB_SERVER_MAX_UPLOAD_MB`.
+Uploaded files are stored under a server-generated name, never under the name the client sent, and uploads are capped by `WHISPER_JOB_SERVER_MAX_UPLOAD_MB`. Once a job has been transcribed successfully, the uploaded file and the audio files derived from it are deleted; only the transcripts and the job metadata stay. Failed and cancelled jobs keep their upload so they can be restarted.
 
 ## Example
 

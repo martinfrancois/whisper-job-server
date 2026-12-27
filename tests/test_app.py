@@ -264,7 +264,13 @@ def test_worker_transcribes_example_wav_with_fake_model(fake_ml_stack, client):
     assert job["status"] == "done", job.get("error")
     assert app.torch is not None and app.whisper is not None
     job_dir = os.path.join(app.JOB_BASE, job_id)
-    assert os.path.exists(os.path.join(job_dir, "input.wav"))
+    # The upload and derived audio are deleted; transcripts and metadata stay.
+    assert sorted(os.listdir(job_dir)) == [
+        "job_metadata.json",
+        "output_with_timestamps.txt",
+        "output_without_timestamps.txt",
+    ]
+    assert job["input_file"] == queued["file_location"]
     with open(job["result_files"]["without"], encoding="utf-8") as f:
         assert f.read() == FAKE_TRANSCRIPT
     with open(job["result_files"]["with"], encoding="utf-8") as f:
@@ -323,6 +329,80 @@ def test_stereo_worker_preserves_both_channel_signals(fake_ml_stack, client, mon
     assert len(loaded_models) == 1
     assert job["status"] == "done", job.get("error")
     assert transcribed == [0, 1]
+    assert sorted(os.listdir(os.path.join(app.JOB_BASE, job_id))) == [
+        "job_metadata.json",
+        "output_with_timestamps.txt",
+        "output_without_timestamps.txt",
+    ]
     download = client.get(f"/download/{job_id}/without")
     assert download.status_code == 200
     assert download.text == "Speaker 1: channel 0\nSpeaker 2: channel 1"
+
+
+def test_delete_job_audio_files_removes_segments_and_keeps_transcripts(app, tmp_path):
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    for name in (
+        "upload.mp4",
+        "input.wav",
+        "left_speaker.wav",
+        "right_speaker.wav",
+        "segment_0.wav",
+        "segment_10.wav",
+        "output_without_timestamps.txt",
+        "output_with_timestamps.txt",
+        "job_metadata.json",
+    ):
+        (job_dir / name).write_bytes(b"x")
+    outside = tmp_path / "outside.wav"
+    outside.write_bytes(b"x")
+
+    app.delete_job_audio_files(str(job_dir), str(job_dir / "upload.mp4"))
+    # A path outside the job folder is never deleted.
+    app.delete_job_audio_files(str(job_dir), str(outside))
+
+    assert sorted(os.listdir(job_dir)) == [
+        "job_metadata.json",
+        "output_with_timestamps.txt",
+        "output_without_timestamps.txt",
+    ]
+    assert outside.exists()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
+def test_failed_job_keeps_upload_for_restart(fake_ml_stack, client, monkeypatch):
+    app = fake_ml_stack
+
+    def fail_to_load(name):
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(app, "load_transcription_model", fail_to_load)
+    job_id = upload(client).json()["job_id"]
+    queued = app.job_queue.get_nowait()
+    app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
+
+    assert app.jobs[job_id]["status"] == "failed"
+    assert os.path.exists(queued["file_location"])
+    assert os.path.exists(os.path.join(app.JOB_BASE, job_id, "input.wav"))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
+def test_undeletable_audio_does_not_fail_finished_job(fake_ml_stack, client, monkeypatch):
+    app = fake_ml_stack
+    real_remove = os.remove
+
+    def refuse_input_wav(path):
+        if os.path.basename(path) == "input.wav":
+            raise PermissionError("file in use")
+        return real_remove(path)
+
+    monkeypatch.setattr(os, "remove", refuse_input_wav)
+    job_id = upload(client, model="whisper").json()["job_id"]
+    queued = app.job_queue.get_nowait()
+    app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
+
+    assert app.jobs[job_id]["status"] == "done", app.jobs[job_id].get("error")
+    job_dir = os.path.join(app.JOB_BASE, job_id)
+    assert os.path.exists(os.path.join(job_dir, "input.wav"))
+    assert not os.path.exists(queued["file_location"])
+    assert client.get(f"/download/{job_id}/without").text == FAKE_TRANSCRIPT
