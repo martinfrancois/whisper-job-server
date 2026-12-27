@@ -66,8 +66,11 @@ class FakeNemoModel:
         assert timestamps is True
         assert len(audio) == 1
         # NeMo pads short clips, so the end time here lies past the one-second example.
-        segment = {"start": 0.0, "end": 1.5, "segment": FAKE_PARAKEET_TRANSCRIPT}
-        return [types.SimpleNamespace(text=FAKE_PARAKEET_TRANSCRIPT, timestamp={"segment": [segment]})]
+        words = [
+            {"word": word, "start": i * 0.3, "end": (i + 1) * 0.3}
+            for i, word in enumerate(FAKE_PARAKEET_TRANSCRIPT.split())
+        ]
+        return [types.SimpleNamespace(timestamp={"word": words})]
 
 
 def _fake_nemo_modules():

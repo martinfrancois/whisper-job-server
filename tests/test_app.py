@@ -185,17 +185,32 @@ def test_long_audio_is_cut_at_pauses_and_timestamps_continue(app, tmp_path):
     class RecordingModel:
         def transcribe(self, audio, **kwargs):
             chunks.append(audio[0])
-            segment = {"start": 1.0, "end": 2.0, "segment": f"chunk {len(chunks)}"}
-            return [types.SimpleNamespace(timestamp={"segment": [segment]})]
+            word = {"word": f"chunk{len(chunks)}", "start": 1.0, "end": 2.0}
+            return [types.SimpleNamespace(timestamp={"word": [word]})]
 
     result = app.ParakeetModel(RecordingModel()).transcribe(path)
 
     np.testing.assert_array_equal(np.concatenate(chunks) * 32768, samples)
     first, second, third = result["segments"]
-    assert result["text"] == "chunk 1 chunk 2 chunk 3"
+    assert result["text"] == "chunk1 chunk2 chunk3"
     assert first["start"] == 1.0
     assert 101.0 < second["start"] < 102.0
     assert 201.0 < third["start"] < 202.0
+
+
+def test_parakeet_lines_end_at_sentences_and_stay_short_in_run_on_speech(app):
+    def spoken(text):
+        return [{"word": word, "start": float(i), "end": i + 1.0} for i, word in enumerate(text.split())]
+
+    def lines(text):
+        return [segment["text"] for segment in app.parakeet_segments(spoken(text))]
+
+    assert lines("") == []
+    assert lines("Hello, there. How are you? Fine") == ["Hello, there.", "How are you?", "Fine"]
+    run_on = lines("a, " * 25)
+    assert [len(line.split()) for line in run_on] == [10, 10, 5]
+    unpunctuated = lines("a " * 45)
+    assert [len(line.split()) for line in unpunctuated] == [20, 20, 5]
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")

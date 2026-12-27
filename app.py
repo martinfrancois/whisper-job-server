@@ -81,6 +81,10 @@ PARAKEET_MODEL_ID = "nvidia/parakeet-unified-en-0.6b"
 PARAKEET_MAX_CHUNK_SECONDS = 120
 PARAKEET_CUT_SEARCH_SECONDS = 30
 PARAKEET_CUT_FRAME_SECONDS = 0.2
+# A transcript line ends with its sentence. Speech that runs on without a full
+# stop is broken at a comma after the first limit or at any word after the second.
+PARAKEET_COMMA_BREAK_SECONDS = 10
+PARAKEET_WORD_BREAK_SECONDS = 20
 
 manager = None
 jobs = None
@@ -428,6 +432,29 @@ def parakeet_chunk_bounds(samples, sample_rate: int) -> list[tuple[int, int]]:
     return bounds
 
 
+def parakeet_segments(words: list[dict]) -> list[dict]:
+    """Group NeMo word timestamps into Whisper-style segments."""
+    segments = []
+    current = []
+    for word in words:
+        current.append(word)
+        text = word["word"]
+        duration = word["end"] - current[0]["start"]
+        if (
+            text.endswith((".", "?", "!"))
+            or (duration >= PARAKEET_COMMA_BREAK_SECONDS and text.endswith((",", ";", ":")))
+            or duration >= PARAKEET_WORD_BREAK_SECONDS
+            or word is words[-1]
+        ):
+            segments.append({
+                "start": float(current[0]["start"]),
+                "end": float(word["end"]),
+                "text": " ".join(w["word"] for w in current),
+            })
+            current = []
+    return segments
+
+
 class ParakeetModel:
     """Gives a NeMo Parakeet model the part of Whisper's transcribe() interface that the job worker uses."""
 
@@ -454,12 +481,12 @@ class ParakeetModel:
                 timestamps=True,
                 verbose=False,
             )[0]
-            for seg in hypothesis.timestamp["segment"]:
+            for seg in parakeet_segments(hypothesis.timestamp["word"]):
                 # NeMo pads short clips, so its times can lie past the end of the audio.
                 segments.append({
-                    "start": offset + min(float(seg["start"]), chunk_seconds),
-                    "end": offset + min(float(seg["end"]), chunk_seconds),
-                    "text": seg["segment"],
+                    "start": offset + min(seg["start"], chunk_seconds),
+                    "end": offset + min(seg["end"], chunk_seconds),
+                    "text": seg["text"],
                 })
         return {"text": " ".join(seg["text"] for seg in segments), "segments": segments}
 
