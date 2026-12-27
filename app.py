@@ -12,6 +12,7 @@ import subprocess
 import time
 import asyncio
 import threading
+import wave
 import multiprocessing
 from multiprocessing import Event
 from fastapi import Depends, FastAPI, UploadFile, File, Form, Header, HTTPException, WebSocket, WebSocketDisconnect
@@ -68,6 +69,19 @@ ALLOWED_UPLOAD_EXTENSIONS = frozenset({
 })
 UPLOAD_CHUNK_BYTES = BYTES_PER_MB
 
+# Transcription models a job can use. Parakeet is the default but only knows
+# English, so jobs in any other language default to Whisper.
+MODEL_PARAKEET = "parakeet"
+MODEL_WHISPER = "whisper"
+MODELS = (MODEL_PARAKEET, MODEL_WHISPER)
+WHISPER_MODEL_NAME = "large-v2"
+PARAKEET_MODEL_ID = "nvidia/parakeet-unified-en-0.6b"
+# Parakeet attends over the whole clip, so its memory use grows with the square
+# of the length. Longer audio is cut at the quietest point near each limit.
+PARAKEET_MAX_CHUNK_SECONDS = 120
+PARAKEET_CUT_SEARCH_SECONDS = 30
+PARAKEET_CUT_FRAME_SECONDS = 0.2
+
 manager = None
 jobs = None
 job_processes = {}
@@ -88,6 +102,14 @@ DEFAULT_SPEED_RATIOS = {
     "stereo": 1.2,
     "diarization": 3.0,
 }
+PARAKEET_SPEED_RATIOS = {
+    "one": 0.1,
+    "stereo": 0.2,
+    "diarization": 1.5,
+}
+# Importing NeMo and loading the model takes about this long whatever the audio
+# length, so it is kept out of the Parakeet ratios.
+PARAKEET_STARTUP_SECONDS = 30.0
 HISTORY_SMOOTHING = 0.25  # exponential moving average factor
 HISTORY_MAX_OBSERVATIONS = 100
 
@@ -233,6 +255,8 @@ def load_jobs_from_disk():
                 job_info["estimated_time"] = 0.0
                 job_info["created_at"] = os.path.getctime(job_dir)
             job_info.setdefault("language", "en")
+            # Jobs saved before the model could be chosen all used Whisper.
+            job_info.setdefault("model", MODEL_WHISPER)
             without_path = os.path.join(job_dir, "output_without_timestamps.txt")
             with_path = os.path.join(job_dir, "output_with_timestamps.txt")
             if os.path.exists(without_path) and os.path.exists(with_path):
@@ -248,10 +272,12 @@ def load_jobs_from_disk():
 # ------------------------------------------------------
 # Runtime history helpers
 # ------------------------------------------------------
-def _runtime_history_key(mode: str, language: str) -> str:
+def _runtime_history_key(mode: str, language: str, model: str) -> str:
     mode_part = (mode or "").lower() or "unknown"
     lang_part = (language or "").lower() or "und"
-    return f"{mode_part}::{lang_part}"
+    key = f"{mode_part}::{lang_part}"
+    # Whisper keeps the original key so that existing history still counts.
+    return key if model == MODEL_WHISPER else f"{key}::{model}"
 
 
 def load_runtime_history():
@@ -340,25 +366,30 @@ def run_ffprobe_duration(file_path: str) -> float:
     return float(output)
 
 
-def estimate_runtime_seconds(duration_sec: float, mode: str, language: str) -> float:
+def estimate_runtime_seconds(duration_sec: float, mode: str, language: str, model: str) -> float:
     if duration_sec <= 0:
         return 0.0
-    key = _runtime_history_key(mode, language)
+    key = _runtime_history_key(mode, language, model)
     with runtime_history_lock:
         entry = runtime_history.get(key)
     ratio = None
     if entry:
         ratio = entry.get("avg_ratio")
     if not ratio or ratio <= 0:
-        ratio = DEFAULT_SPEED_RATIOS.get((mode or "").lower(), 1.0)
+        defaults = PARAKEET_SPEED_RATIOS if model == MODEL_PARAKEET else DEFAULT_SPEED_RATIOS
+        ratio = defaults.get((mode or "").lower(), 1.0)
+    if model == MODEL_PARAKEET:
+        return PARAKEET_STARTUP_SECONDS + duration_sec * ratio
     return max(duration_sec * ratio, duration_sec)
 
 
-def record_runtime_sample(mode: str, language: str, audio_duration: float, actual_runtime: float):
+def record_runtime_sample(mode: str, language: str, model: str, audio_duration: float, actual_runtime: float):
+    if model == MODEL_PARAKEET:
+        actual_runtime -= PARAKEET_STARTUP_SECONDS
     if audio_duration <= 0 or actual_runtime <= 0:
         return
     ratio = actual_runtime / audio_duration
-    key = _runtime_history_key(mode, language)
+    key = _runtime_history_key(mode, language, model)
     with runtime_history_lock:
         entry = runtime_history.get(key, {})
         count = entry.get("count", 0)
@@ -374,6 +405,79 @@ def record_runtime_sample(mode: str, language: str, audio_duration: float, actua
 
 # Load persisted runtime history at import time.
 load_runtime_history()
+
+
+# ------------------------------------------------------
+# Transcription models
+# ------------------------------------------------------
+def parakeet_chunk_bounds(samples, sample_rate: int) -> list[tuple[int, int]]:
+    """Split mono samples into (start, end) ranges short enough for Parakeet, cutting at quiet points."""
+    max_samples = PARAKEET_MAX_CHUNK_SECONDS * sample_rate
+    search_samples = PARAKEET_CUT_SEARCH_SECONDS * sample_rate
+    frame = int(PARAKEET_CUT_FRAME_SECONDS * sample_rate)
+    bounds = []
+    start = 0
+    while len(samples) - start > max_samples:
+        search_start = start + max_samples - search_samples
+        frames = samples[search_start:start + max_samples].reshape(-1, frame)
+        quietest = int((frames ** 2).mean(axis=1).argmin())
+        end = search_start + quietest * frame + frame // 2
+        bounds.append((start, end))
+        start = end
+    bounds.append((start, len(samples)))
+    return bounds
+
+
+class ParakeetModel:
+    """Gives a NeMo Parakeet model the part of Whisper's transcribe() interface that the job worker uses."""
+
+    def __init__(self, nemo_model):
+        self._model = nemo_model
+
+    def transcribe(self, audio_path: str, language: str = "en", fp16: bool = False) -> dict:
+        import numpy as np
+
+        # FFmpeg already wrote these files as 16-bit mono at 16 kHz.
+        with wave.open(audio_path, "rb") as wav:
+            sample_rate = wav.getframerate()
+            pcm = wav.readframes(wav.getnframes())
+        samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        segments = []
+        if len(samples) == 0:
+            return {"text": "", "segments": segments}
+        for start, end in parakeet_chunk_bounds(samples, sample_rate):
+            offset = start / sample_rate
+            chunk_seconds = (end - start) / sample_rate
+            hypothesis = self._model.transcribe(
+                [samples[start:end]],
+                batch_size=1,
+                timestamps=True,
+                verbose=False,
+            )[0]
+            for seg in hypothesis.timestamp["segment"]:
+                # NeMo pads short clips, so its times can lie past the end of the audio.
+                segments.append({
+                    "start": offset + min(float(seg["start"]), chunk_seconds),
+                    "end": offset + min(float(seg["end"]), chunk_seconds),
+                    "text": seg["segment"],
+                })
+        return {"text": " ".join(seg["text"] for seg in segments), "segments": segments}
+
+
+def load_transcription_model(name: str):
+    if name == MODEL_WHISPER:
+        return whisper.load_model(WHISPER_MODEL_NAME)
+    if name != MODEL_PARAKEET:
+        raise ValueError(f"Unknown transcription model: {name}")
+    from nemo.collections.asr.models import ASRModel
+    from nemo.utils import logging as nemo_logging
+
+    # NeMo otherwise prints the full training configuration for every job.
+    nemo_logging.setLevel(nemo_logging.ERROR)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    nemo_model = ASRModel.from_pretrained(PARAKEET_MODEL_ID, map_location=device)
+    nemo_model.eval()
+    return ParakeetModel(nemo_model)
 
 
 # ------------------------------------------------------
@@ -1076,6 +1180,21 @@ def upload_extension(filename: str | None) -> str:
         )
     return ext
 
+
+def select_model(model: str | None, language: str) -> str:
+    """Return the model for an upload, defaulting to Parakeet for English and Whisper for the rest."""
+    if not model:
+        return MODEL_PARAKEET if language == "en" else MODEL_WHISPER
+    selected = model.lower()
+    if selected not in MODELS:
+        raise HTTPException(status_code=400, detail="Unknown model. Accepted models: " + ", ".join(MODELS))
+    if selected == MODEL_PARAKEET and language != "en":
+        raise HTTPException(
+            status_code=400,
+            detail="Parakeet only transcribes English. Use the whisper model for other languages.",
+        )
+    return selected
+
 # ------------------------------------------------------
 # WebSocket Endpoint
 # ------------------------------------------------------
@@ -1105,10 +1224,11 @@ def process_job(shared_jobs, job_id: str, input_file_path: str, mode: str, langu
     logger.info(f"Starting job {job_id} in {mode} mode with file {input_file_path}")
     job_info = dict(shared_jobs[job_id])
     job_language = (language or job_info.get("language") or "en").lower()
+    job_model = job_info.get("model", MODEL_WHISPER)
     estimated_transcription_time = job_info.get("estimated_time", 0.0)
     job_audio_duration = job_info.get("audio_duration", 0.0)
     if (estimated_transcription_time <= 0) and job_audio_duration:
-        estimated_transcription_time = estimate_runtime_seconds(job_audio_duration, mode, job_language)
+        estimated_transcription_time = estimate_runtime_seconds(job_audio_duration, mode, job_language, job_model)
         job_info["estimated_time"] = estimated_transcription_time
     job_info["status"] = "processing"
     job_info["language"] = job_language
@@ -1164,8 +1284,8 @@ def process_job(shared_jobs, job_id: str, input_file_path: str, mode: str, langu
                 exc_info=True,
             )
             raise
-        model = whisper.load_model("large-v2")
-        logger.info("Whisper model loaded in process_job")
+        model = load_transcription_model(job_model)
+        logger.info(f"Model '{job_model}' loaded in process_job")
         if mode == "one":
             result = model.transcribe(
                 job_input_file,
@@ -1386,7 +1506,7 @@ def process_job(shared_jobs, job_id: str, input_file_path: str, mode: str, langu
         actual_runtime = time.time() - start_time
         if not job_audio_duration:
             job_audio_duration = get_audio_duration(job_input_file)
-        record_runtime_sample(mode, job_language, job_audio_duration, actual_runtime)
+        record_runtime_sample(mode, job_language, job_model, job_audio_duration, actual_runtime)
         logger.info(f"Job {job_id} completed successfully.")
     except Exception as e:
         logger.error(f"Error in job {job_id}: {str(e)}", exc_info=True)
@@ -1502,9 +1622,16 @@ def index():
       </div>
       <div>
         <label for="language" class="block mb-1 font-semibold">Language:</label>
-        <select name="language" id="language" class="border rounded px-3 py-2 w-full focus:outline-none focus:ring dark:bg-gray-800 dark:border-gray-700">
+        <select name="language" id="language" onchange="syncModelWithLanguage()" class="border rounded px-3 py-2 w-full focus:outline-none focus:ring dark:bg-gray-800 dark:border-gray-700">
           <option value="en" selected>English</option>
           <option value="de">German</option>
+        </select>
+      </div>
+      <div>
+        <label for="model" class="block mb-1 font-semibold">Model:</label>
+        <select name="model" id="model" class="border rounded px-3 py-2 w-full focus:outline-none focus:ring dark:bg-gray-800 dark:border-gray-700">
+          <option value="parakeet" selected>Parakeet Unified (English only)</option>
+          <option value="whisper">Whisper large-v2</option>
         </select>
       </div>
       <div class="flex items-center space-x-4">
@@ -1534,6 +1661,17 @@ def index():
       "en": "English",
       "de": "German"
     };
+    const modelMapping = {
+      "parakeet": "Parakeet Unified",
+      "whisper": "Whisper large-v2"
+    };
+    // Parakeet only knows English, so other languages switch to Whisper.
+    function syncModelWithLanguage() {
+      const english = document.getElementById("language").value === "en";
+      const model = document.getElementById("model");
+      model.querySelector('option[value="parakeet"]').disabled = !english;
+      model.value = english ? "parakeet" : "whisper";
+    }
     function formatHMS(sec) {
       if (!sec || sec < 0) sec = 0;
       let h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
@@ -1574,6 +1712,7 @@ def index():
         let html = `<div class="font-semibold text-lg">${escapeHTML(filename)}</div>
                     <div class="text-sm text-gray-600 dark:text-gray-400">Mode: ${escapeHTML(modeMapping[job.mode] || job.mode)}</div>
                     <div class="text-sm text-gray-600 dark:text-gray-400">Language: ${escapeHTML(languageMapping[job.language] || job.language || 'English')}</div>
+                    <div class="text-sm text-gray-600 dark:text-gray-400">Model: ${escapeHTML(modelMapping[job.model] || job.model)}</div>
                     <div class="mt-2"><strong>Status:</strong> ${escapeHTML(statusText)}</div>`;
         if (job.status === "processing") {
           let pct = job.progress || 0;
@@ -1687,6 +1826,7 @@ def index():
       xhr.onload = function() {
         if (xhr.status === 200) {
           form.reset();
+          syncModelWithLanguage();
           console.log("Upload successful:", xhr.response);
         } else if (xhr.status === 401 && askForToken()) {
           submitForm();
@@ -1726,6 +1866,8 @@ def index():
       };
     }
     document.addEventListener("DOMContentLoaded", function() {
+      // Browsers can restore an earlier language choice on reload.
+      syncModelWithLanguage();
       fetch("/jobs")
         .then(resp => { if (!resp.ok) throw new Error("Failed to load jobs: " + resp.status); return resp.json(); })
         .then(data => renderJobs(data))
@@ -1745,14 +1887,17 @@ def index():
 async def upload_file(
     file: UploadFile = File(...),
     mode: str = Form(...),
-    language: str = Form("en")
+    language: str = Form("en"),
+    model: str = Form("")
 ):
     job_id = str(uuid.uuid4())
     selected_language = (language or "en").lower()
     display_name = safe_display_name(file.filename)
     extension = upload_extension(file.filename)
+    selected_model = select_model(model, selected_language)
     logger.info(
-        f"New upload request: job_id={job_id}, filename={display_name}, mode={mode}, language={selected_language}"
+        f"New upload request: job_id={job_id}, filename={display_name}, mode={mode}, "
+        f"language={selected_language}, model={selected_model}"
     )
     job_dir = os.path.join(JOB_BASE, job_id)
     file_location = os.path.join(job_dir, f"{uuid.uuid4()}{extension}")
@@ -1777,13 +1922,14 @@ async def upload_file(
         shutil.rmtree(job_dir, ignore_errors=True)
         raise
     duration_sec = get_audio_duration(file_location)
-    estimated_time = estimate_runtime_seconds(duration_sec, mode, selected_language)
+    estimated_time = estimate_runtime_seconds(duration_sec, mode, selected_language, selected_model)
     job_info = {
         "status": "pending",
         "input_file": file_location,
         "original_filename": display_name,
         "mode": mode,
         "language": selected_language,
+        "model": selected_model,
         "progress": 0,
         "eta": None,
         "error": None,
@@ -1820,6 +1966,7 @@ def restart_job(job_id: str):
         audio_duration,
         job.get("mode"),
         (job.get("language") or "en"),
+        job.get("model", MODEL_WHISPER),
     )
     save_job_metadata(job_id, job)
     job_queue.put({

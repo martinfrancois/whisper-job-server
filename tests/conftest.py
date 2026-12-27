@@ -1,7 +1,7 @@
 """Test setup: import app from a scratch working directory and replace the ML stack with fakes.
 
 app.py creates jobs/ and logs/ in the working directory at import, so the session
-first changes into a temporary directory. torch, torchaudio and whisper are never
+first changes into a temporary directory. torch, torchaudio, whisper and NeMo are never
 imported for real: fake modules go into sys.modules before the worker loads them,
 so no model is downloaded and the tests run without the ML packages installed.
 """
@@ -18,6 +18,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE_WAV = REPO_ROOT / "examples" / "tone.wav"
 FAKE_TRANSCRIPT = " hello from the fake model"
+FAKE_PARAKEET_TRANSCRIPT = "Hello from the fake Parakeet."
 
 
 @pytest.fixture(scope="session")
@@ -57,6 +58,30 @@ class FakeWhisperModel:
         return {"segments": [{"start": 0.0, "end": 1.0, "text": FAKE_TRANSCRIPT}]}
 
 
+class FakeNemoModel:
+    def eval(self):
+        return self
+
+    def transcribe(self, audio, batch_size, timestamps, verbose):
+        assert timestamps is True
+        assert len(audio) == 1
+        # NeMo pads short clips, so the end time here lies past the one-second example.
+        segment = {"start": 0.0, "end": 1.5, "segment": FAKE_PARAKEET_TRANSCRIPT}
+        return [types.SimpleNamespace(text=FAKE_PARAKEET_TRANSCRIPT, timestamp={"segment": [segment]})]
+
+
+def _fake_nemo_modules():
+    def from_pretrained(name, map_location):
+        assert name == "nvidia/parakeet-unified-en-0.6b"
+        return FakeNemoModel()
+
+    names = ("nemo", "nemo.utils", "nemo.collections", "nemo.collections.asr", "nemo.collections.asr.models")
+    modules = {name: types.ModuleType(name) for name in names}
+    modules["nemo.utils"].logging = types.SimpleNamespace(ERROR=40, setLevel=lambda level: None)
+    modules["nemo.collections.asr.models"].ASRModel = types.SimpleNamespace(from_pretrained=from_pretrained)
+    return modules
+
+
 def _fake_torch_modules():
     torch = types.ModuleType("torch")
     torch.Tensor = type("Tensor", (), {})
@@ -81,8 +106,8 @@ def _fake_torch_modules():
 
 @pytest.fixture
 def fake_ml_stack(app, monkeypatch):
-    """Install fake torch, torchaudio and whisper modules for one test."""
-    for name, module in _fake_torch_modules().items():
+    """Install fake torch, torchaudio, whisper and NeMo modules for one test."""
+    for name, module in {**_fake_torch_modules(), **_fake_nemo_modules()}.items():
         monkeypatch.setitem(sys.modules, name, module)
     for attr in ("torch", "torchaudio", "F", "whisper"):
         monkeypatch.setattr(app, attr, None)

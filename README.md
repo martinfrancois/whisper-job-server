@@ -1,6 +1,6 @@
 # Queue Whisperer
 
-Queue Whisperer is a self-hosted web application that manages audio transcription jobs using OpenAI's Whisper.
+Queue Whisperer is a self-hosted web application that manages audio transcription jobs using NVIDIA's Parakeet Unified and OpenAI's Whisper.
 It features a built-in job queue system that supports multiple transcription modes, allowing you to submit, process, and monitor transcription tasks in real time.
 
 ## Table of Contents
@@ -15,6 +15,7 @@ It features a built-in job queue system that supports multiple transcription mod
   - [PyTorch with CUDA Support](#pytorch-with-cuda-support)
   - [Diarization Assets (Hugging Face)](#diarization-assets-hugging-face)
 - [Usage](#usage)
+- [Models](#models)
 - [HTTP API](#http-api)
 - [Configuration](#configuration)
 - [Security](#security)
@@ -27,7 +28,7 @@ It features a built-in job queue system that supports multiple transcription mod
 
 ## Overview
 
-Queue Whisperer is built with FastAPI and leverages OpenAI's Whisper model to transcribe audio files.
+Queue Whisperer is built with FastAPI and transcribes audio files with [Parakeet Unified](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) for English and OpenAI's Whisper `large-v2` for other languages.
 It supports:
 
 - **Single Speaker Mode:** For audio with one speaker.
@@ -42,13 +43,14 @@ At its core, Queue Whisperer is designed to manage a job queue for transcription
   - **Single Speaker Mode:** For audio with one speaker.
   - **Stereo Mode:** For dual-channel audio.
   - **Speaker Detection:** Detects and transcribes multiple speakers using AI.
+- **Two Models:** Parakeet Unified by default for English, Whisper for every other language or on request.
 - **Job Queue System:** Submit transcription jobs and monitor their status in real time.
 - **Download Options:** Retrieve transcriptions with or without timestamps.
 - **Developer-Friendly:** Designed for self-hosting and easy customization.
 
 ## Prerequisites
 
-- **Python:** Version 3.11.0 up to (but not including) 3.14. Any 3.13.x release is supported, but Python 3.14+ is not. CI runs the tests on Python 3.11, 3.12 and 3.13.
+- **Python:** Version 3.12.0 up to (but not including) 3.14. Any 3.13.x release is supported, but Python 3.14+ is not. NeMo, which runs Parakeet, needs at least 3.12. CI runs the tests on Python 3.12 and 3.13.
 - **FFmpeg:** Installed and available in your system PATH (both `ffmpeg` and `ffprobe`).
 - **GPU (Optional):** A CUDA-capable GPU is recommended for improved performance.
 - **Hugging Face Account:** Required for using speaker detection mode.
@@ -79,7 +81,7 @@ Ensure FFmpeg is installed and accessible in your system PATH.
 
 ### Virtual Environment Setup
 
-Create and activate a virtual environment using a supported Python interpreter (3.11 ≤ version < 3.14):
+Create and activate a virtual environment using a supported Python interpreter (3.12 ≤ version < 3.14):
 
 ```bash
 python3.13 -m venv venv
@@ -104,7 +106,7 @@ python -m pip install -U pip wheel setuptools
 
 ### Python Dependencies
 
-Without a CUDA-capable GPU, skip the command below and use the CPU command at the end of [PyTorch with CUDA Support](#pytorch-with-cuda-support) instead.
+On Windows with a CUDA-capable GPU, or on any machine without one, use the matching command from [PyTorch with CUDA Support](#pytorch-with-cuda-support) instead of the one below.
 
 Install the required packages:
 
@@ -122,15 +124,13 @@ For example:
 - Your OS: **Windows**
 - Package: **Pip**
 - Language: **Python**
-- Compute Platform: **Newest CUDA version** (e.g., CUDA 12.4, ensuring it is not higher than your installed CUDA Toolkit version)
+- Compute Platform: **Newest CUDA version** (e.g., CUDA 13.2, ensuring it is not higher than your installed CUDA Toolkit version)
 
-Then it will show a command next to _"Run this command:"_ like this:
+Then it will show a command next to _"Run this command:"_ that ends in an index URL such as `https://download.pytorch.org/whl/cu132`. Don't run that command as it is: it installs the newest PyTorch, and NeMo can't load on PyTorch 2.16 or later. Add the URL to the requirements install instead, so that pip takes the CUDA build of the pinned version:
 
 ```bash
-pip3 install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126
+pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu132
 ```
-
-Run the command in a terminal window.
 
 If a GPU is not available, install the requirements with PyTorch's CPU package index added, in place of the plain `pip install -r requirements.txt` above. pip then takes the CPU builds of the `torch` and `torchaudio` versions pinned in `requirements.txt` and skips the CUDA libraries:
 
@@ -179,11 +179,24 @@ Queue Whisperer automatically looks for this directory next to `app.py` and load
    ```
    By default the server only accepts connections from the same machine. See [Configuration](#configuration) and [Security](#security) before you change that.
 3. **Submit a Job:**  
-   Use the web interface to upload an audio or video file, select the transcription mode, and submit the job.
+   Use the web interface to upload an audio or video file, select the transcription mode, language and model, and submit the job.
 4. **Monitor Progress:**  
    The job queue system provides real-time status updates via WebSocket.
 5. **Download Results:**  
    Once a job is complete, download the transcription with or without timestamps.
+
+## Models
+
+| Model | `model` value | Languages | Used by default for |
+|---|---|---|---|
+| [Parakeet Unified](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) (`nvidia/parakeet-unified-en-0.6b`) | `parakeet` | English | English |
+| Whisper `large-v2` | `whisper` | All Whisper languages, including English | Every other language |
+
+Both models work in all three modes. Each one is downloaded the first time a job uses it. Parakeet's weights are under the [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/).
+
+Parakeet's memory use grows quickly with clip length, so the server cuts recordings longer than two minutes at quiet points and joins the transcripts.
+
+Jobs created before the model could be chosen stay on Whisper when you restart them.
 
 ## HTTP API
 
@@ -191,7 +204,7 @@ Everything the web interface does is also available over HTTP:
 
 | Method and path | Purpose |
 |---|---|
-| `POST /upload` | Multipart form with `file`, `mode` (`one`, `stereo`, `diarization`) and `language` (a Whisper language code, default `en`). Returns the job id. |
+| `POST /upload` | Multipart form with `file`, `mode` (`one`, `stereo`, `diarization`), `language` (a Whisper language code, default `en`) and optional `model` (`parakeet` or `whisper`, see [Models](#models) for the default). Returns the job id. `parakeet` with a language other than `en` is rejected with status 400. |
 | `GET /jobs` | All jobs with status, progress and ETA as JSON. |
 | `GET /download/{job_id}/without` | Plain transcript of a finished job. |
 | `GET /download/{job_id}/with` | Transcript with `[start - end]` timestamps. |
@@ -268,7 +281,7 @@ python -m pytest
 node --test tests/test_ui.cjs
 ```
 
-The Python tests use FastAPI's `TestClient` and replace `torch`, `torchaudio` and `whisper` with small fakes, so they need neither the ML packages nor a model download. They cover the filename and extension checks, the upload limit, the token, the empty job list, and worker runs on synthetic mono and stereo audio. The worker tests need `ffmpeg` and `ffprobe` on the PATH and are skipped otherwise. The JavaScript tests check the inline UI renderer using Node.js 24, with no npm dependencies. CI runs both commands on Ubuntu with Python 3.11, 3.12 and 3.13, and Node.js 24.
+The Python tests use FastAPI's `TestClient` and replace `torch`, `torchaudio`, `whisper` and NeMo with small fakes, so they need neither the ML packages nor a model download. They cover the filename and extension checks, the upload limit, the token, the empty job list, the model choice, splitting long audio for Parakeet, and worker runs on synthetic mono and stereo audio. The worker tests need `ffmpeg` and `ffprobe` on the PATH and are skipped otherwise. The JavaScript tests check the inline UI renderer using Node.js 24, with no npm dependencies. CI runs both commands on Ubuntu with Python 3.12 and 3.13, and Node.js 24.
 
 ## Job Management
 
@@ -279,7 +292,7 @@ The Python tests use FastAPI's `TestClient` and replace `torch`, `torchaudio` an
 ## Troubleshooting
 
 - **FFmpeg Issues:** Verify FFmpeg is installed and available in your PATH.
-- **Initial Model Download:** The first run may take extra time to download the Whisper large-v2 model (approximately 3GB).
+- **Initial Model Download:** The first job with each model takes extra time to download it (approximately 2.5GB for Parakeet Unified and 3GB for Whisper large-v2).
 - **CUDA Errors:** Ensure your GPU is CUDA-capable and that the correct PyTorch version is installed; use `nvidia-smi` to verify GPU status.
 - **Hugging Face Token:** Make sure your Hugging Face token is set correctly for speaker detection.
 - **Job Failures:** Check the logs in the `logs` directory for more detailed error messages.
@@ -287,9 +300,9 @@ The Python tests use FastAPI's `TestClient` and replace `torch`, `torchaudio` an
 ## Notes
 
 - **Resource Usage:** Transcription, particularly in speaker detection mode, can be resource intensive.
-- **Model Caching:** The Whisper model is cached after the initial download.
+- **Model Caching:** The models are cached after the initial download.
 - **Customization:** Built with FastAPI, Queue Whisperer is designed to be easily extended or modified to meet your requirements.
-- **Model Loading:** Each job loads `large-v2` once. Stereo jobs reuse that instance for both channels.
+- **Model Loading:** Each job loads its model once. Stereo jobs reuse that instance for both channels.
 - **HTTPS Proxies:** The web interface uses `wss://` for HTTPS pages and `ws://` for HTTP pages. Configure your reverse proxy to forward WebSocket upgrades on `/ws`.
 - **Languages:** The web interface offers English and German; the API accepts any Whisper language code.
 

@@ -49,6 +49,13 @@
       "automerge": true
     },
     {
+      "description": "NeMo calls torch.jit.script on import, which torch 2.16 removed. Lift this once NeMo no longer does.",
+      "matchPackageNames": [
+        "torch"
+      ],
+      "allowedVersions": "<2.16"
+    },
+    {
       "description": "Major updates require human review.",
       "matchUpdateTypes": [
         "major"

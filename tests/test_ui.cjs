@@ -12,9 +12,12 @@ assert.ok(script, 'The application UI script must be tested');
 function loadUI(protocol = 'http:') {
   const cards = [];
   const sockets = [];
+  const parakeetOption = { disabled: false };
   const elements = {
     'job-list': { innerHTML: '', appendChild: card => cards.push(card) },
     totalTime: { textContent: '' },
+    language: { value: 'en' },
+    model: { value: 'parakeet', querySelector: () => parakeetOption },
   };
   const context = vm.createContext({
     document: {
@@ -26,10 +29,10 @@ function loadUI(protocol = 'http:') {
     WebSocket: function (url) { sockets.push(url); },
   });
   vm.runInContext(script, context);
-  return { context, cards, sockets };
+  return { context, cards, sockets, elements, parakeetOption };
 }
 
-for (const field of ['original_filename', 'mode', 'language', 'status', 'error']) {
+for (const field of ['original_filename', 'mode', 'language', 'model', 'status', 'error']) {
   test(`renders ${field} as escaped text`, () => {
     const { context, cards } = loadUI();
     const payload = '<img src=x onerror="window.xss=1"> & \'quoted\'';
@@ -47,13 +50,26 @@ for (const field of ['original_filename', 'mode', 'language', 'status', 'error']
 test('retains job labels and download controls', () => {
   const { context, cards } = loadUI();
   context.renderJobs({ synthetic: {
-    original_filename: 'tone.wav', mode: 'one', language: 'en', status: 'done',
+    original_filename: 'tone.wav', mode: 'one', language: 'en', model: 'parakeet', status: 'done',
   } });
   assert.ok(cards[0].innerHTML.includes('tone.wav'));
   assert.ok(cards[0].innerHTML.includes('Language: English'));
+  assert.ok(cards[0].innerHTML.includes('Model: Parakeet Unified'));
   assert.ok(cards[0].innerHTML.includes('href="/download/synthetic/without"'));
   assert.ok(cards[0].innerHTML.includes('href="/download/synthetic/with"'));
   assert.ok(cards[0].innerHTML.includes("removeJob('synthetic')"));
+});
+
+test('switches to Whisper for German and back to Parakeet for English', () => {
+  const { context, elements, parakeetOption } = loadUI();
+  elements.language.value = 'de';
+  context.syncModelWithLanguage();
+  assert.equal(elements.model.value, 'whisper');
+  assert.equal(parakeetOption.disabled, true);
+  elements.language.value = 'en';
+  context.syncModelWithLanguage();
+  assert.equal(elements.model.value, 'parakeet');
+  assert.equal(parakeetOption.disabled, false);
 });
 
 for (const [protocol, expected] of [['http:', 'ws:'], ['https:', 'wss:']]) {

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Queue Whisperer is a self-hosted FastAPI server in `app.py` that queues audio transcription jobs for OpenAI Whisper. The README describes setup, the HTTP API and the configuration.
+Queue Whisperer is a self-hosted FastAPI server in `app.py` that queues audio transcription jobs for NVIDIA Parakeet Unified and OpenAI Whisper. The README describes setup, the HTTP API and the configuration.
 
 ## Checks
 

@@ -22,7 +22,7 @@ A pull request that closes an issue its author doesn't hold, or one that another
 
 ## Run the checks
 
-CI runs these on Python 3.11, 3.12 and 3.13 with Node.js 24. The tests replace the ML packages with fakes, so they need no GPU and no model download. The worker tests need `ffmpeg` and `ffprobe` on the PATH and are skipped without them.
+CI runs these on Python 3.12 and 3.13 with Node.js 24. The tests replace the ML packages with fakes, so they need no GPU and no model download. The worker tests need `ffmpeg` and `ffprobe` on the PATH and are skipped without them.
 
 ```bash
 pip install -r requirements-dev.txt
