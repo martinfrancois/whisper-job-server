@@ -497,6 +497,15 @@ class ParakeetModel:
         return {"text": " ".join(seg["text"] for seg in segments), "segments": segments}
 
 
+def parakeet_device() -> str:
+    """Pick the fastest device Parakeet can use: an NVIDIA GPU, an Apple GPU or the CPU."""
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
 def load_transcription_model(name: str):
     if name == MODEL_WHISPER:
         return whisper.load_model(WHISPER_MODEL_NAME)
@@ -507,7 +516,8 @@ def load_transcription_model(name: str):
 
     # NeMo otherwise prints the full training configuration for every job.
     nemo_logging.setLevel(nemo_logging.ERROR)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(parakeet_device())
+    logger.info("Loading Parakeet on %s", device)
     nemo_model = ASRModel.from_pretrained(PARAKEET_MODEL_ID, map_location=device)
     nemo_model.eval()
     return ParakeetModel(nemo_model)

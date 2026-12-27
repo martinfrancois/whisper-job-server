@@ -217,6 +217,30 @@ def test_parakeet_lines_end_at_sentences_and_stay_short_in_run_on_speech(app):
     assert [len(line.split()) for line in unpunctuated] == [20, 20, 5]
 
 
+@pytest.mark.parametrize(
+    ("cuda", "mps", "device"),
+    [(True, True, "cuda"), (True, False, "cuda"), (False, True, "mps"), (False, False, "cpu")],
+)
+def test_parakeet_loads_on_the_fastest_available_device(fake_ml_stack, monkeypatch, cuda, mps, device):
+    app = fake_ml_stack
+    app.load_ml_runtime()
+    monkeypatch.setattr(app.torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(app.torch.backends.mps, "is_available", lambda: mps)
+    loaded_on = []
+
+    class RecordingNemoModel:
+        @staticmethod
+        def from_pretrained(name, map_location):
+            loaded_on.append(map_location)
+            return types.SimpleNamespace(eval=lambda: None)
+
+    monkeypatch.setattr(sys.modules["nemo.collections.asr.models"], "ASRModel", RecordingNemoModel)
+
+    app.load_transcription_model("parakeet")
+
+    assert loaded_on == [device]
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
 def test_worker_uses_parakeet_by_default(fake_ml_stack, client):
     app = fake_ml_stack

@@ -90,7 +90,7 @@ def _fake_torch_modules():
     torch.Tensor = type("Tensor", (), {})
     torch.device = lambda name: name
     torch.cuda = types.SimpleNamespace(is_available=lambda: False)
-    torch.backends = types.SimpleNamespace()
+    torch.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: False))
     nn = types.ModuleType("torch.nn")
     functional = types.ModuleType("torch.nn.functional")
     nn.functional = functional

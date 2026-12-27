@@ -52,7 +52,7 @@ At its core, Queue Whisperer is designed to manage a job queue for transcription
 
 - **Python:** Version 3.12.0 up to (but not including) 3.14. Any 3.13.x release is supported, but Python 3.14+ is not. NeMo, which runs Parakeet, needs at least 3.12. CI runs the tests on Python 3.12 and 3.13.
 - **FFmpeg:** Installed and available in your system PATH (both `ffmpeg` and `ffprobe`).
-- **GPU (Optional):** A CUDA-capable GPU is recommended for improved performance.
+- **GPU (Optional):** A CUDA-capable GPU is recommended for improved performance. On a Mac with Apple silicon, Parakeet uses the built-in GPU automatically.
 - **Hugging Face Account:** Required for using speaker detection mode.
 
 ## Installation
