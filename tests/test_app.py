@@ -376,14 +376,20 @@ def test_failed_job_keeps_upload_for_restart(fake_ml_stack, client, monkeypatch)
     def fail_to_load(name):
         raise RuntimeError("model unavailable")
 
-    monkeypatch.setattr(app, "load_transcription_model", fail_to_load)
     job_id = upload(client).json()["job_id"]
     queued = app.job_queue.get_nowait()
-    app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
+    with monkeypatch.context() as patch:
+        patch.setattr(app, "load_transcription_model", fail_to_load)
+        app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
 
     assert app.jobs[job_id]["status"] == "failed"
     assert os.path.exists(queued["file_location"])
-    assert os.path.exists(os.path.join(app.JOB_BASE, job_id, "input.wav"))
+
+    assert client.get(f"/restart/{job_id}").status_code == 200
+    queued = app.job_queue.get_nowait()
+    app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
+    assert app.jobs[job_id]["status"] == "done", app.jobs[job_id].get("error")
+    assert not os.path.exists(queued["file_location"])
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
@@ -406,3 +412,33 @@ def test_undeletable_audio_does_not_fail_finished_job(fake_ml_stack, client, mon
     assert os.path.exists(os.path.join(job_dir, "input.wav"))
     assert not os.path.exists(queued["file_location"])
     assert client.get(f"/download/{job_id}/without").text == FAKE_TRANSCRIPT
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
+def test_speaker_detection_keeps_only_transcripts_that_survive_a_server_restart(fake_ml_stack, client, monkeypatch):
+    app = fake_ml_stack
+    turns = [(0.0, 0.4, "SPEAKER_01"), (0.4, 1.0, "SPEAKER_00")]
+    annotation = types.SimpleNamespace(
+        itertracks=lambda yield_label: [
+            (types.SimpleNamespace(start=start, end=end), None, speaker) for start, end, speaker in turns
+        ]
+    )
+    monkeypatch.setattr(app, "load_diarization_pipeline", lambda: (lambda path: annotation, "fake-pyannote"))
+    monkeypatch.setattr(app, "get_embedding_classifier", lambda: None)
+
+    job_id = upload(client, mode="diarization", model="whisper").json()["job_id"]
+    queued = app.job_queue.get_nowait()
+    app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
+
+    assert app.jobs[job_id]["status"] == "done", app.jobs[job_id].get("error")
+    assert sorted(os.listdir(os.path.join(app.JOB_BASE, job_id))) == [
+        "job_metadata.json",
+        "output_with_timestamps.txt",
+        "output_without_timestamps.txt",
+    ]
+
+    monkeypatch.setattr(app, "jobs", app.load_jobs_from_disk())
+    download = client.get(f"/download/{job_id}/without")
+    assert download.status_code == 200
+    assert download.text.count(FAKE_TRANSCRIPT.strip()) == len(turns)
+    assert "tone_transcription.txt" in download.headers["content-disposition"]

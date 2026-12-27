@@ -1261,7 +1261,7 @@ async def websocket_endpoint(websocket: WebSocket):
         logger.error(f"WebSocket connection error: {str(e)}", exc_info=True)
 
 # ------------------------------------------------------
-# Main Job Processing Function
+# Helper: Delete a finished job's upload and derived audio
 # ------------------------------------------------------
 def delete_job_audio_files(job_dir: str, input_file_path: str) -> None:
     """Remove a finished job's upload and derived audio, keeping transcripts.
@@ -1296,7 +1296,9 @@ def delete_job_audio_files(job_dir: str, input_file_path: str) -> None:
         except OSError as exc:
             logger.warning("Could not delete %s after transcription: %s", path_abs, exc)
 
-
+# ------------------------------------------------------
+# Main Job Processing Function
+# ------------------------------------------------------
 def process_job(shared_jobs, job_id: str, input_file_path: str, mode: str, language: str, shutdown_event: Event):
     logger.info(f"Starting job {job_id} in {mode} mode with file {input_file_path}")
     job_info = dict(shared_jobs[job_id])
