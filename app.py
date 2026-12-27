@@ -81,8 +81,9 @@ PARAKEET_MODEL_ID = "nvidia/parakeet-unified-en-0.6b"
 PARAKEET_MAX_CHUNK_SECONDS = 120
 PARAKEET_CUT_SEARCH_SECONDS = 30
 PARAKEET_CUT_FRAME_SECONDS = 0.2
-# A transcript line ends with its sentence. Speech that runs on without a full
+# A transcript line ends with its sentence or at a long pause. Speech that runs on without a full
 # stop is broken at a comma after the first limit or at any word after the second.
+PARAKEET_PAUSE_BREAK_SECONDS = 2
 PARAKEET_COMMA_BREAK_SECONDS = 10
 PARAKEET_WORD_BREAK_SECONDS = 20
 
@@ -114,6 +115,8 @@ PARAKEET_SPEED_RATIOS = {
 # Importing NeMo and loading the model takes about this long whatever the audio
 # length, so it is kept out of the Parakeet ratios.
 PARAKEET_STARTUP_SECONDS = 30.0
+# In shorter recordings, startup or a first download would swamp the ratio.
+PARAKEET_MIN_SAMPLE_SECONDS = 60.0
 HISTORY_SMOOTHING = 0.25  # exponential moving average factor
 HISTORY_MAX_OBSERVATIONS = 100
 
@@ -389,6 +392,8 @@ def estimate_runtime_seconds(duration_sec: float, mode: str, language: str, mode
 
 def record_runtime_sample(mode: str, language: str, model: str, audio_duration: float, actual_runtime: float):
     if model == MODEL_PARAKEET:
+        if audio_duration < PARAKEET_MIN_SAMPLE_SECONDS:
+            return
         actual_runtime -= PARAKEET_STARTUP_SECONDS
     if audio_duration <= 0 or actual_runtime <= 0:
         return
@@ -436,15 +441,16 @@ def parakeet_segments(words: list[dict]) -> list[dict]:
     """Group NeMo word timestamps into Whisper-style segments."""
     segments = []
     current = []
-    for word in words:
+    for i, word in enumerate(words):
         current.append(word)
         text = word["word"]
         duration = word["end"] - current[0]["start"]
         if (
-            text.endswith((".", "?", "!"))
+            i + 1 == len(words)
+            or text.endswith((".", "?", "!"))
+            or words[i + 1]["start"] - word["end"] >= PARAKEET_PAUSE_BREAK_SECONDS
             or (duration >= PARAKEET_COMMA_BREAK_SECONDS and text.endswith((",", ";", ":")))
             or duration >= PARAKEET_WORD_BREAK_SECONDS
-            or word is words[-1]
         ):
             segments.append({
                 "start": float(current[0]["start"]),

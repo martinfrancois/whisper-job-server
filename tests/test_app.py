@@ -165,6 +165,7 @@ def test_runtime_history_is_kept_per_model(app, monkeypatch):
     monkeypatch.setattr(app, "runtime_history", {"one::en": {"avg_ratio": 2.0, "count": 1}})
     monkeypatch.setattr(app, "save_runtime_history", lambda: None)
     app.record_runtime_sample("one", "en", "parakeet", 100, app.PARAKEET_STARTUP_SECONDS + 5)
+    app.record_runtime_sample("one", "en", "parakeet", 1, 600)  # too short to say anything about speed
     assert app.estimate_runtime_seconds(100, "one", "en", "whisper") == 200
     assert app.estimate_runtime_seconds(1000, "one", "en", "parakeet") == app.PARAKEET_STARTUP_SECONDS + 50
 
@@ -207,6 +208,9 @@ def test_parakeet_lines_end_at_sentences_and_stay_short_in_run_on_speech(app):
 
     assert lines("") == []
     assert lines("Hello, there. How are you? Fine") == ["Hello, there.", "How are you?", "Fine"]
+    pause = spoken("Well, okay.")
+    pause[1].update(start=32.0, end=32.5)
+    assert [(s["start"], s["end"]) for s in app.parakeet_segments(pause)] == [(0.0, 1.0), (32.0, 32.5)]
     run_on = lines("a, " * 25)
     assert [len(line.split()) for line in run_on] == [10, 10, 5]
     unpunctuated = lines("a " * 45)
