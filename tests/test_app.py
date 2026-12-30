@@ -427,6 +427,80 @@ def test_failed_job_keeps_upload_for_restart(fake_ml_stack, client, monkeypatch)
     assert client.get(f"/download/{job_id}/without").status_code == 200
 
 
+def _failed_restart_job(app, job_id, input_file, mode="one", audio_duration=1.0):
+    app.jobs[job_id] = {
+        "status": "failed",
+        "input_file": input_file,
+        "mode": mode,
+        "language": "en",
+        "model": "whisper",
+        "progress": 0,
+        "error": "previous failure",
+        "audio_duration": audio_duration,
+        "estimated_time": 1.0,
+    }
+
+
+def test_restart_rejects_missing_upload_without_queueing(app, client):
+    job_id = "missing-upload"
+    input_file = os.path.join(app.JOB_BASE, job_id, "gone.wav")
+    os.makedirs(os.path.dirname(input_file), exist_ok=True)
+    _failed_restart_job(app, job_id, input_file)
+
+    response = client.get(f"/restart/{job_id}")
+
+    assert response.status_code == 400
+    assert "missing" in response.json()["detail"].lower()
+    assert app.jobs[job_id]["status"] == "failed"
+    assert app.jobs[job_id]["error"] == "previous failure"
+    assert app.job_queue.empty()
+
+
+def test_restart_rejects_unknown_mode_without_queueing(app, client):
+    job_id = "unknown-mode"
+    input_file = os.path.join(app.JOB_BASE, job_id, "clip.wav")
+    os.makedirs(os.path.dirname(input_file), exist_ok=True)
+    with open(input_file, "wb") as handle:
+        handle.write(EXAMPLE_WAV.read_bytes())
+    _failed_restart_job(app, job_id, input_file, mode="unknown")
+
+    response = client.get(f"/restart/{job_id}")
+
+    assert response.status_code == 400
+    assert "mode" in response.json()["detail"].lower()
+    assert app.jobs[job_id]["status"] == "failed"
+    assert app.jobs[job_id]["error"] == "previous failure"
+    assert app.job_queue.empty()
+
+
+@pytest.mark.skipif(shutil.which("ffprobe") is None, reason="ffprobe not installed")
+def test_restart_saves_reprobed_audio_duration(app, client, monkeypatch):
+    class ManagerDict(dict):
+        """Returns copies like the multiprocessing manager's dict the server uses."""
+
+        def __getitem__(self, key):
+            return dict(super().__getitem__(key))
+
+    monkeypatch.setattr(app, "jobs", ManagerDict())
+    job_id = "reprobe-duration"
+    input_file = os.path.join(app.JOB_BASE, job_id, "clip.wav")
+    os.makedirs(os.path.dirname(input_file), exist_ok=True)
+    with open(input_file, "wb") as handle:
+        handle.write(EXAMPLE_WAV.read_bytes())
+    probed = app.get_audio_duration(input_file)
+    assert probed > 0
+    _failed_restart_job(app, job_id, input_file, audio_duration=0.0)
+
+    response = client.get(f"/restart/{job_id}")
+
+    assert response.status_code == 200, response.text
+    assert app.jobs[job_id]["status"] == "pending"
+    assert app.jobs[job_id]["audio_duration"] == probed
+    with open(os.path.join(app.JOB_BASE, job_id, "job_metadata.json"), encoding="utf-8") as handle:
+        assert json.load(handle)["audio_duration"] == probed
+    assert app.job_queue.get_nowait()["job_id"] == job_id
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
 def test_undeletable_audio_does_not_fail_finished_job(fake_ml_stack, client, monkeypatch):
     app = fake_ml_stack

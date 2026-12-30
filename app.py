@@ -2081,11 +2081,17 @@ def restart_job(job_id: str):
     job = jobs[job_id]
     if job["status"] not in ("failed", "cancelled"):
         raise HTTPException(status_code=400, detail="Only failed or cancelled jobs can be restarted.")
+    if job.get("mode") not in ("one", "stereo", "diarization"):
+        raise HTTPException(status_code=400, detail="Job mode is missing or not supported.")
+    input_file = job.get("input_file") or ""
+    if not input_file or not os.path.isfile(input_file):
+        raise HTTPException(status_code=400, detail="Upload file is missing.")
     job["status"] = "pending"
     job["error"] = None
     job["progress"] = 0
     job["eta"] = None
-    audio_duration = job.get("audio_duration") or get_audio_duration(job.get("input_file", ""))
+    audio_duration = job.get("audio_duration") or get_audio_duration(input_file)
+    job["audio_duration"] = audio_duration
     job["estimated_time"] = estimate_runtime_seconds(
         audio_duration,
         job.get("mode"),
