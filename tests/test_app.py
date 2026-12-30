@@ -82,6 +82,15 @@ def test_upload_at_limit_accepted(app, client, monkeypatch):
     assert response.status_code == 200, response.text
 
 
+def test_empty_upload_rejected(app, client):
+    response = upload(client, filename="empty.wav", data=b"")
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Uploaded file is empty."
+    assert app.jobs == {}
+    assert os.listdir(app.JOB_BASE) == []
+    assert app.job_queue.empty()
+
+
 def test_failed_write_leaves_no_job_folder(app, client, monkeypatch):
     class FullDisk:
         def __enter__(self):
