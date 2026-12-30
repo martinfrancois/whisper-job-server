@@ -2041,6 +2041,8 @@ async def upload_file(
                         detail=f"Upload exceeds the limit of {MAX_UPLOAD_MB} MB.",
                     )
                 f.write(chunk)
+        if received == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
     # BaseException so that a cancelled request also leaves no half-written job folder.
     except BaseException:
         shutil.rmtree(job_dir, ignore_errors=True)
