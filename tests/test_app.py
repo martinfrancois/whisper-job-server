@@ -150,6 +150,27 @@ def test_upload_rejects_unusable_model(client, app, language, model):
     assert os.listdir(app.JOB_BASE) == []
 
 
+@pytest.mark.parametrize("transcripts", [(), ("output_without_timestamps.txt", "output_with_timestamps.txt")])
+def test_load_jobs_from_disk_preserves_failed_error_and_marks_interrupted_jobs(app, transcripts):
+    failed_dir = os.path.join(app.JOB_BASE, "failed-job")
+    interrupted_dir = os.path.join(app.JOB_BASE, "interrupted-job")
+    os.makedirs(failed_dir)
+    os.makedirs(interrupted_dir)
+    for name in transcripts:
+        open(os.path.join(failed_dir, name), "w").close()
+    with open(os.path.join(failed_dir, "job_metadata.json"), "w", encoding="utf-8") as f:
+        json.dump({"status": "failed", "error": "FFmpeg command failed: invalid data", "mode": "one"}, f)
+    with open(os.path.join(interrupted_dir, "job_metadata.json"), "w", encoding="utf-8") as f:
+        json.dump({"status": "processing", "mode": "one"}, f)
+
+    loaded = app.load_jobs_from_disk()
+
+    assert loaded["failed-job"]["status"] == "failed"
+    assert loaded["failed-job"]["error"] == "FFmpeg command failed: invalid data"
+    assert loaded["interrupted-job"]["status"] == "failed"
+    assert loaded["interrupted-job"]["error"] == "Job did not complete before server restart."
+
+
 def test_job_saved_without_model_stays_on_whisper(client, app):
     job_id = upload(client).json()["job_id"]
     metadata = os.path.join(app.JOB_BASE, job_id, "job_metadata.json")

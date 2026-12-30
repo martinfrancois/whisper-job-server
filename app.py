@@ -266,7 +266,12 @@ def load_jobs_from_disk():
             job_info.setdefault("model", MODEL_WHISPER)
             without_path = os.path.join(job_dir, "output_without_timestamps.txt")
             with_path = os.path.join(job_dir, "output_with_timestamps.txt")
-            if os.path.exists(without_path) and os.path.exists(with_path):
+            saved_error = job_info.get("error")
+            if job_info.get("status") == "failed" and isinstance(saved_error, str) and saved_error.strip():
+                # Keep the saved reason. A failed job can have both transcript files,
+                # for example when the disk was full while it wrote the second one.
+                pass
+            elif os.path.exists(without_path) and os.path.exists(with_path):
                 job_info["status"] = "done"
                 job_info["result_files"] = {"without": without_path, "with": with_path}
             else:
