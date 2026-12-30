@@ -48,10 +48,43 @@ os.environ.setdefault("SB_DISABLE_QUIRKS", "allow_tf32")
 JOB_BASE = "jobs"
 os.makedirs(JOB_BASE, exist_ok=True)
 
+def _env_str(name: str, default: str) -> str:
+    """Return an env var's stripped value, or the default when unset or blank.
+
+    Empty values are common in .env files and container templates, where
+    they mean "not configured" rather than a deliberate empty setting.
+    """
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip()
+
+
+def _env_int(name: str, default: int, *, minimum: int, maximum: int | None = None) -> int:
+    """Parse an integer env var, falling back to the default when blank.
+
+    A non-numeric or out-of-range value raises a ValueError naming the
+    variable, so a misconfiguration is obvious at startup instead of
+    surfacing later as a bind or upload failure.
+    """
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+    if value < minimum or (maximum is not None and value > maximum):
+        if maximum is not None:
+            raise ValueError(f"{name} must be between {minimum} and {maximum}, got {value}")
+        raise ValueError(f"{name} must be at least {minimum}, got {value}")
+    return value
+
+
 # Network and access settings. The server has no user management, so it
 # listens on the loopback interface unless told otherwise.
-HOST = os.getenv("WHISPER_JOB_SERVER_HOST", "127.0.0.1")
-PORT = int(os.getenv("WHISPER_JOB_SERVER_PORT", "8000"))
+HOST = _env_str("WHISPER_JOB_SERVER_HOST", "127.0.0.1")
+PORT = _env_int("WHISPER_JOB_SERVER_PORT", 8000, minimum=1, maximum=65535)
 # When set, every request that creates, restarts or removes a job must carry
 # the header "Authorization: Bearer <token>".
 API_TOKEN = os.getenv("WHISPER_JOB_SERVER_TOKEN") or None
@@ -59,7 +92,7 @@ API_TOKEN = os.getenv("WHISPER_JOB_SERVER_TOKEN") or None
 # Empty means no CORS headers, which is what the built-in web page needs.
 CORS_ORIGINS = [o.strip() for o in os.getenv("WHISPER_JOB_SERVER_CORS_ORIGINS", "").split(",") if o.strip()]
 BYTES_PER_MB = 1024 * 1024
-MAX_UPLOAD_MB = int(os.getenv("WHISPER_JOB_SERVER_MAX_UPLOAD_MB", "2048"))
+MAX_UPLOAD_MB = _env_int("WHISPER_JOB_SERVER_MAX_UPLOAD_MB", 2048, minimum=1)
 # Uploads are stored under a server-generated name, so the client-supplied
 # filename only contributes its extension, and only from this list.
 ALLOWED_UPLOAD_EXTENSIONS = frozenset({

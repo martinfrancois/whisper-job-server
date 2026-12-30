@@ -477,3 +477,51 @@ def test_speaker_detection_keeps_only_transcripts_that_survive_a_server_restart(
     assert download.status_code == 200
     assert download.text.count(FAKE_TRANSCRIPT.strip()) == len(turns)
     assert "tone_transcription.txt" in download.headers["content-disposition"]
+
+
+@pytest.mark.parametrize("raw", [None, "", "   "])
+def test_env_str_falls_back_when_unset_or_blank(app, monkeypatch, raw):
+    if raw is None:
+        monkeypatch.delenv("WHISPER_JOB_SERVER_HOST", raising=False)
+    else:
+        monkeypatch.setenv("WHISPER_JOB_SERVER_HOST", raw)
+    assert app._env_str("WHISPER_JOB_SERVER_HOST", "127.0.0.1") == "127.0.0.1"
+
+
+def test_env_str_strips_surrounding_whitespace(app, monkeypatch):
+    monkeypatch.setenv("WHISPER_JOB_SERVER_HOST", " 0.0.0.0 ")
+    assert app._env_str("WHISPER_JOB_SERVER_HOST", "127.0.0.1") == "0.0.0.0"
+
+
+@pytest.mark.parametrize("raw", [None, "", "  \t "])
+def test_env_int_falls_back_when_unset_or_blank(app, monkeypatch, raw):
+    if raw is None:
+        monkeypatch.delenv("WHISPER_JOB_SERVER_PORT", raising=False)
+    else:
+        monkeypatch.setenv("WHISPER_JOB_SERVER_PORT", raw)
+    assert app._env_int("WHISPER_JOB_SERVER_PORT", 8000, minimum=1, maximum=65535) == 8000
+
+
+def test_env_int_parses_valid_value(app, monkeypatch):
+    monkeypatch.setenv("WHISPER_JOB_SERVER_PORT", " 9000 ")
+    assert app._env_int("WHISPER_JOB_SERVER_PORT", 8000, minimum=1, maximum=65535) == 9000
+    monkeypatch.setenv("WHISPER_JOB_SERVER_MAX_UPLOAD_MB", "512")
+    assert app._env_int("WHISPER_JOB_SERVER_MAX_UPLOAD_MB", 2048, minimum=1) == 512
+
+
+@pytest.mark.parametrize(
+    ("name", "raw", "kwargs"),
+    [
+        ("WHISPER_JOB_SERVER_PORT", "abc", {"minimum": 1, "maximum": 65535}),
+        ("WHISPER_JOB_SERVER_PORT", "80.5", {"minimum": 1, "maximum": 65535}),
+        ("WHISPER_JOB_SERVER_PORT", "0", {"minimum": 1, "maximum": 65535}),
+        ("WHISPER_JOB_SERVER_PORT", "99999", {"minimum": 1, "maximum": 65535}),
+        ("WHISPER_JOB_SERVER_MAX_UPLOAD_MB", "lots", {"minimum": 1}),
+        ("WHISPER_JOB_SERVER_MAX_UPLOAD_MB", "0", {"minimum": 1}),
+        ("WHISPER_JOB_SERVER_MAX_UPLOAD_MB", "-1", {"minimum": 1}),
+    ],
+)
+def test_env_int_rejects_invalid_values_naming_the_variable(app, monkeypatch, name, raw, kwargs):
+    monkeypatch.setenv(name, raw)
+    with pytest.raises(ValueError, match=name):
+        app._env_int(name, 8000, **kwargs)
