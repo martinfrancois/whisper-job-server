@@ -1985,6 +1985,9 @@ def index():
     }
     function submitForm() {
       const form = document.getElementById("uploadForm");
+      if (typeof form.reportValidity === "function" && !form.reportValidity()) return;
+      const fileInput = document.getElementById("file");
+      if (fileInput && fileInput.files && fileInput.files.length === 0) return;
       const formData = new FormData(form);
       const progressDiv = document.getElementById("uploadProgress");
       const progressBar = document.getElementById("progressBar");

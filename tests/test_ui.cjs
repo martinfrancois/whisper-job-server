@@ -113,6 +113,37 @@ test('falls back to job id when original_filename and input_file are missing or 
   assert.ok(cards[3].innerHTML.includes('>audio.wav</div>'));
 });
 
+test('submitForm stops before upload when form validation fails or no file is selected', () => {
+  let xhrCreated = false;
+  let validityCalls = 0;
+  const uploadButton = { disabled: false };
+  const elements = {
+    uploadForm: { reportValidity: () => { validityCalls += 1; return false; } },
+    file: { files: [] },
+    uploadButton,
+    uploadProgress: { classList: { remove: () => {} } },
+    progressBar: { style: {} },
+    progressText: { textContent: '' },
+  };
+  const context = vm.createContext({
+    document: { getElementById: id => elements[id], createElement: () => ({}), addEventListener: () => {} },
+    location: { protocol: 'http:', host: 'transcription.example:8443' },
+    WebSocket: function () {},
+    XMLHttpRequest: function () { xhrCreated = true; },
+    FormData: function () {},
+  });
+  vm.runInContext(script, context);
+  context.submitForm();
+  assert.equal(validityCalls, 1);
+  assert.equal(uploadButton.disabled, false);
+  assert.equal(xhrCreated, false);
+
+  elements.uploadForm.reportValidity = () => true;
+  context.submitForm();
+  assert.equal(uploadButton.disabled, false);
+  assert.equal(xhrCreated, false);
+});
+
 test('switches to Whisper for German and back to Parakeet for English', () => {
   const { context, elements, parakeetOption } = loadUI();
   elements.language.value = 'de';
