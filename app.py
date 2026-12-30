@@ -1463,6 +1463,9 @@ def process_job(shared_jobs, job_id: str, input_file_path: str, mode: str, langu
                         "speaker": str(speaker),
                     })
                 diar_segs.sort(key=lambda x: x["start"])
+                diar_segs = [
+                    seg for seg in diar_segs if (seg["end"] - seg["start"]) > 0.05
+                ]
 
                 total_segments = len(diar_segs)
                 current_info = dict(shared_jobs[job_id])
@@ -1483,8 +1486,6 @@ def process_job(shared_jobs, job_id: str, input_file_path: str, mode: str, langu
                     seg_start, seg_end, orig_spk = seg["start"], seg["end"], seg["speaker"]
                     spk_label = orig_spk
                     duration = max(seg_end - seg_start, 0.0)
-                    if duration <= 0.05:
-                        continue
                     segment_file = os.path.join(job_dir, f"segment_{i}.wav")
                     try:
                         run_ffmpeg_command([
@@ -1522,62 +1523,59 @@ def process_job(shared_jobs, job_id: str, input_file_path: str, mode: str, langu
                         fp16=USE_FP16_INFERENCE,
                     )
                     seg_segments = seg_result.get("segments", [])
-                    if not seg_segments and seg_result.get("text"):
-                        seg_segments = [{"start": 0.0, "end": duration, "text": seg_result.get("text", "")}]
-                    if not seg_segments:
+                    seg_text = seg_result.get("text", "")
+                    if not seg_segments and str(seg_text).strip():
+                        seg_segments = [{"start": 0.0, "end": duration, "text": seg_text}]
+                    # Silent turns stay out of clustering and speaker ranking.
+                    segment_index = len(segment_infos)
+                    has_text = False
+                    for s in seg_segments:
+                        local_start = float(s.get("start", 0.0))
+                        local_end = float(s.get("end", 0.0))
+                        global_start = seg_start + local_start
+                        global_end = seg_start + local_end
+                        text = s.get("text", "")
+                        if not str(text).strip():
+                            continue
+                        has_text = True
+                        sub_embedding = None
+                        if (
+                            classifier is not None
+                            and waveform_full is not None
+                            and sample_rate
+                            and local_end > local_start
+                        ):
+                            start_sample = int(max(local_start, 0.0) * sample_rate)
+                            end_sample = int(min(local_end, duration) * sample_rate)
+                            end_sample = min(end_sample, waveform_full.size(-1))
+                            if end_sample > start_sample:
+                                chunk_duration = (end_sample - start_sample) / max(sample_rate, 1)
+                                if chunk_duration >= EMBEDDING_MIN_DURATION_SECONDS:
+                                    chunk_waveform = waveform_full[:, start_sample:end_sample]
+                                    sub_embedding = compute_waveform_embedding(
+                                        chunk_waveform,
+                                        sample_rate,
+                                        classifier,
+                                    )
                         global_segments.append({
-                            "start": seg_start,
-                            "end": seg_end,
+                            "start": global_start,
+                            "end": global_end,
                             "speaker": spk_label,
                             "speaker_key": spk_label,
-                            "text": seg_result.get("text", ""),
-                            "segment_index": i,
+                            "text": text,
+                            "segment_index": segment_index,
+                            "embedding": sub_embedding if sub_embedding is not None else embedding,
+                        })
+                    if has_text:
+                        segment_infos.append({
+                            "index": segment_index,
+                            "start": seg_start,
+                            "end": seg_end,
+                            "speaker_key": spk_label,
+                            "speaker_name": spk_label,
+                            "duration": duration,
                             "embedding": embedding,
                         })
-                    else:
-                        for s in seg_segments:
-                            local_start = float(s.get("start", 0.0))
-                            local_end = float(s.get("end", 0.0))
-                            global_start = seg_start + local_start
-                            global_end = seg_start + local_end
-                            text = s.get("text", "")
-                            sub_embedding = None
-                            if (
-                                classifier is not None
-                                and waveform_full is not None
-                                and sample_rate
-                                and local_end > local_start
-                            ):
-                                start_sample = int(max(local_start, 0.0) * sample_rate)
-                                end_sample = int(min(local_end, duration) * sample_rate)
-                                end_sample = min(end_sample, waveform_full.size(-1))
-                                if end_sample > start_sample:
-                                    chunk_duration = (end_sample - start_sample) / max(sample_rate, 1)
-                                    if chunk_duration >= EMBEDDING_MIN_DURATION_SECONDS:
-                                        chunk_waveform = waveform_full[:, start_sample:end_sample]
-                                        sub_embedding = compute_waveform_embedding(
-                                            chunk_waveform,
-                                            sample_rate,
-                                            classifier,
-                                        )
-                            global_segments.append({
-                                "start": global_start,
-                                "end": global_end,
-                                "speaker": spk_label,
-                                "speaker_key": spk_label,
-                                "text": text,
-                                "segment_index": i,
-                                "embedding": sub_embedding if sub_embedding is not None else embedding,
-                            })
-                    segment_infos.append({
-                        "index": i,
-                        "start": seg_start,
-                        "end": seg_end,
-                        "speaker_key": spk_label,
-                        "speaker_name": spk_label,
-                        "duration": duration,
-                        "embedding": embedding,
-                    })
                     segments_completed += 1
                     if total_segments > 0:
                         progress_fraction = min(segments_completed / total_segments, 1.0)

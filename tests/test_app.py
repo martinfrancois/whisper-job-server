@@ -563,6 +563,60 @@ def test_speaker_detection_keeps_only_transcripts_that_survive_a_server_restart(
     assert "tone_transcription.txt" in download.headers["content-disposition"]
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
+def test_diarization_ignores_micro_segments_and_silent_turns(fake_ml_stack, client, monkeypatch):
+    app = fake_ml_stack
+    turns = [(0.0, 0.02, "SPEAKER_00"), (0.02, 0.50, "SPEAKER_01"), (0.50, 1.0, "SPEAKER_00")]
+    annotation = types.SimpleNamespace(
+        itertracks=lambda yield_label: [
+            (types.SimpleNamespace(start=start, end=end), None, speaker) for start, end, speaker in turns
+        ]
+    )
+    monkeypatch.setattr(app, "load_diarization_pipeline", lambda: (lambda path: annotation, "fake-pyannote"))
+    monkeypatch.setattr(app, "get_embedding_classifier", lambda: None)
+
+    from conftest import FakeWhisperModel
+
+    calls = {"count": 0}
+
+    def transcribe(self, audio_path, language="en", fp16=False):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return {"segments": [], "text": "   "}
+        return {
+            "segments": [
+                {"start": 0.0, "end": 0.1, "text": " "},
+                {"start": 0.1, "end": 0.4, "text": FAKE_TRANSCRIPT},
+            ]
+        }
+
+    monkeypatch.setattr(FakeWhisperModel, "transcribe", transcribe)
+
+    finalized = []
+    real_finalize = app.finalize_diarization_segments
+
+    def record_finalize(global_segments, segment_infos):
+        finalized.append(([dict(seg) for seg in global_segments], [dict(info) for info in segment_infos]))
+        return real_finalize(global_segments, segment_infos)
+
+    monkeypatch.setattr(app, "finalize_diarization_segments", record_finalize)
+
+    job_id = upload(client, mode="diarization", model="whisper").json()["job_id"]
+    queued = app.job_queue.get_nowait()
+    app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
+
+    job = app.jobs[job_id]
+    assert job["status"] == "done", job.get("error")
+    assert job["segments_total"] == 2
+    assert job["segments_completed"] == 2
+    assert calls["count"] == 2
+    assert len(finalized) == 1
+    global_segments, segment_infos = finalized[0]
+    assert [seg["text"] for seg in global_segments] == [FAKE_TRANSCRIPT]
+    assert [info["speaker_key"] for info in segment_infos] == ["SPEAKER_00"]
+    assert global_segments[0]["segment_index"] == segment_infos[0]["index"] == 0
+
+
 @pytest.mark.parametrize("raw", [None, "", "   "])
 def test_env_str_falls_back_when_unset_or_blank(app, monkeypatch, raw):
     if raw is None:
