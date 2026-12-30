@@ -7,6 +7,7 @@ import shutil
 import struct
 import sys
 import threading
+import time
 import types
 import wave
 
@@ -608,3 +609,132 @@ def test_env_int_rejects_invalid_values_naming_the_variable(app, monkeypatch, na
     monkeypatch.setenv(name, raw)
     with pytest.raises(ValueError, match=name):
         app._env_int(name, 8000, **kwargs)
+
+
+def test_download_rejects_unknown_incomplete_and_invalid_requests(app, client):
+    assert client.get("/download/missing/without").status_code == 404
+
+    pending_id = upload(client).json()["job_id"]
+    pending = client.get(f"/download/{pending_id}/without")
+    assert pending.status_code == 400
+    assert "not completed" in pending.json()["detail"].lower()
+
+    failed_id = "failed-job"
+    app.jobs[failed_id] = {"status": "failed", "input_file": "clip.wav"}
+    failed = client.get(f"/download/{failed_id}/without")
+    assert failed.status_code == 400
+    assert "not completed" in failed.json()["detail"].lower()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
+def test_download_reports_invalid_type_missing_file_and_timestamp_filename(fake_ml_stack, client):
+    app = fake_ml_stack
+    job_id = upload(client, model="whisper").json()["job_id"]
+    queued = app.job_queue.get_nowait()
+    app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
+    assert app.jobs[job_id]["status"] == "done", app.jobs[job_id].get("error")
+
+    invalid = client.get(f"/download/{job_id}/other")
+    assert invalid.status_code == 400
+    assert "invalid file type" in invalid.json()["detail"].lower()
+
+    timestamps = client.get(f"/download/{job_id}/with")
+    assert timestamps.status_code == 200
+    assert 'filename="tone_transcription_timestamps.txt"' in timestamps.headers["content-disposition"]
+
+    os.remove(app.jobs[job_id]["result_files"]["without"])
+    missing = client.get(f"/download/{job_id}/without")
+    assert missing.status_code == 404
+    assert "not found" in missing.json()["detail"].lower()
+
+
+def test_remove_deletes_a_real_job_and_its_folder(app, client):
+    job_id = upload(client).json()["job_id"]
+    job_dir = os.path.join(app.JOB_BASE, job_id)
+    assert os.path.isdir(job_dir)
+
+    response = client.get(f"/remove/{job_id}")
+    assert response.status_code == 200
+
+    deadline = time.time() + 2
+    while time.time() < deadline and (job_id in app.jobs or os.path.exists(job_dir)):
+        time.sleep(0.05)
+    assert job_id not in app.jobs
+    assert not os.path.exists(job_dir)
+
+
+def test_websocket_sends_the_current_job_table(app, client):
+    job_id = upload(client).json()["job_id"]
+    with client.websocket_connect("/ws") as websocket:
+        snapshot = websocket.receive_json()
+    assert snapshot == json.loads(json.dumps(dict(app.jobs)))
+    assert job_id in snapshot
+
+
+def test_parakeet_transcribe_returns_empty_result_for_zero_frame_wav(app, tmp_path):
+    path = tmp_path / "empty.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"")
+
+    class UnusedModel:
+        def transcribe(self, *args, **kwargs):
+            raise AssertionError("empty audio should not reach the model")
+
+    result = app.ParakeetModel(UnusedModel()).transcribe(str(path))
+    assert result == {"text": "", "segments": []}
+
+
+def _stereo_wav_bytes():
+    channels = [
+        [int(12000 * math.sin(2 * math.pi * frequency * i / 16000)) for i in range(16000)]
+        for frequency in (440, 880)
+    ]
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as wav:
+        wav.setparams((2, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"".join(struct.pack("<hh", left, right) for left, right in zip(*channels)))
+    return audio.getvalue()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
+def test_parakeet_worker_runs_in_stereo_mode(fake_ml_stack, client):
+    app = fake_ml_stack
+    response = upload(client, filename="stereo.wav", data=_stereo_wav_bytes(), mode="stereo")
+    assert response.status_code == 200, response.text
+    job_id = response.json()["job_id"]
+    queued = app.job_queue.get_nowait()
+    app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
+
+    job = app.jobs[job_id]
+    assert job["status"] == "done", job.get("error")
+    assert job["model"] == "parakeet"
+    download = client.get(f"/download/{job_id}/without")
+    assert download.status_code == 200
+    assert download.text == (
+        f"Speaker 1: {FAKE_PARAKEET_TRANSCRIPT}\nSpeaker 2: {FAKE_PARAKEET_TRANSCRIPT}"
+    )
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg not installed")
+def test_parakeet_worker_runs_in_diarization_mode(fake_ml_stack, client, monkeypatch):
+    app = fake_ml_stack
+    turns = [(0.0, 0.4, "SPEAKER_01"), (0.4, 1.0, "SPEAKER_00")]
+    annotation = types.SimpleNamespace(
+        itertracks=lambda yield_label: [
+            (types.SimpleNamespace(start=start, end=end), None, speaker) for start, end, speaker in turns
+        ]
+    )
+    monkeypatch.setattr(app, "load_diarization_pipeline", lambda: (lambda path: annotation, "fake-pyannote"))
+    monkeypatch.setattr(app, "get_embedding_classifier", lambda: None)
+
+    job_id = upload(client, mode="diarization").json()["job_id"]
+    queued = app.job_queue.get_nowait()
+    app.process_job(app.jobs, job_id, queued["file_location"], queued["mode"], queued["language"], threading.Event())
+
+    job = app.jobs[job_id]
+    assert job["status"] == "done", job.get("error")
+    assert job["model"] == "parakeet"
+    download = client.get(f"/download/{job_id}/without")
+    assert download.status_code == 200
+    assert download.text.count(FAKE_PARAKEET_TRANSCRIPT) == len(turns)
