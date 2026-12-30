@@ -240,7 +240,7 @@ Uploaded files are stored under a server-generated name, never under the name th
 
 ## Example
 
-`examples/tone.wav` is a one-second 440 Hz tone, 16 kHz mono, written by `examples/make_wav.py` with the standard library `wave` module. It contains no speech, so do not expect a real transcript; on a CPU-only run Whisper wrote `Beep.` for it. It runs the whole path: upload, FFmpeg conversion, model load, transcription and download.
+`examples/tone.wav` is a one-second 440 Hz tone, 16 kHz mono, written by `examples/make_wav.py` with the standard library `wave` module. It contains no speech, so do not expect a real transcript. The default `language=en` upload below runs Parakeet Unified. It runs the whole path: upload, FFmpeg conversion, model load, transcription and download.
 
 Start the server in one terminal:
 
@@ -256,6 +256,12 @@ curl -F "file=@examples/tone.wav" -F mode=one -F language=en http://127.0.0.1:80
 
 curl http://127.0.0.1:8000/jobs
 # {"<id>":{"status":"pending", ... "original_filename":"tone.wav", ...}}
+```
+
+That English upload uses Parakeet Unified. To transcribe the same file with Whisper instead, add `-F model=whisper`. On a CPU-only run Whisper wrote `Beep.` for it:
+
+```bash
+curl -F "file=@examples/tone.wav" -F mode=one -F language=en -F model=whisper http://127.0.0.1:8000/upload
 ```
 
 When `GET /jobs` reports `"status":"done"`, fetch the transcripts:
