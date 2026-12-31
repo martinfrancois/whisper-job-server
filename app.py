@@ -1868,12 +1868,14 @@ def index():
                     <div class="mt-2"><strong>Status:</strong> ${escapeHTML(statusText)}</div>`;
         if (job.status === "processing") {
           let pct = job.progress || 0;
+          const etaText = job.eta == null ? "calculating..." :
+            job.eta <= 1 ? "finishing up..." : formatHMS(job.eta);
           html += `<div class="mt-2 flex items-center space-x-2">
                      <div class="bg-gray-200 dark:bg-gray-700 w-48 h-2 rounded">
                        <div class="bg-blue-500 h-2 rounded" style="width: ${pct}%"></div>
                      </div>
                      <span class="text-sm">${pct}%</span>
-                     <span class="text-sm"> (ETA: ${job.eta <= 1 && pct < 100 ? "finishing up..." : formatHMS(job.eta)})</span>
+                     <span class="text-sm"> (ETA: ${etaText})</span>
                    </div>`;
         }
         if (job.status === "pending") {
