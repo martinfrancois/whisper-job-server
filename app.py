@@ -2211,8 +2211,11 @@ def restart_job(job_id: str):
 def remove_job(job_id: str):
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail="Job not found")
-    job = jobs[job_id]
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
     job["status"] = "deleting"
+    jobs[job_id] = job
     save_job_metadata(job_id, job)
     def delete_job():
         job_dir = os.path.join(JOB_BASE, job_id)
@@ -2220,12 +2223,10 @@ def remove_job(job_id: str):
             shutil.rmtree(job_dir)
         except Exception as e:
             logger.error(f"Error deleting job folder {job_id}: {e}")
-        if job_id in job_processes:
-            proc = job_processes[job_id]
-            if proc.is_alive():
-                proc.terminate()
-            del job_processes[job_id]
-        del jobs[job_id]
+        proc = job_processes.pop(job_id, None)
+        if proc is not None and proc.is_alive():
+            proc.terminate()
+        jobs.pop(job_id, None)
     threading.Thread(target=delete_job, daemon=True).start()
     return {"message": f"Job {job_id} is being deleted."}
 
