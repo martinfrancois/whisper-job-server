@@ -111,3 +111,39 @@ for (const [protocol, expected] of [['http:', 'ws:'], ['https:', 'wss:']]) {
     assert.deepEqual(sockets, [`${expected}//transcription.example:8443/ws`]);
   });
 }
+
+test('queue ETAs put pending jobs behind a newer processing job', () => {
+  const { context } = loadUI();
+  const jobs = [
+    { status: 'pending', estimated_time: 60 },
+    { status: 'processing', eta: 500 },
+    { status: 'pending', estimated_time: 30 },
+    { status: 'deleting', estimated_time: 999 },
+    { status: 'done', estimated_time: 999 },
+  ];
+  assert.equal(context.computeQueueEtas(jobs), 590);
+  assert.deepEqual(jobs.map(j => j.etaFromNow), [560, 500, 590, 0, 0]);
+});
+
+test('queue ETAs accumulate pending jobs with no processing job', () => {
+  const { context } = loadUI();
+  const jobs = [
+    { status: 'pending', estimated_time: 60 },
+    { status: 'failed', estimated_time: 999 },
+    { status: 'pending', estimated_time: 30 },
+    { status: 'cancelled', estimated_time: 999 },
+  ];
+  assert.equal(context.computeQueueEtas(jobs), 90);
+  assert.deepEqual(jobs.map(j => j.etaFromNow), [60, 0, 90, 0]);
+});
+
+test('queue ETAs put a restarted job behind the jobs already waiting', () => {
+  const { context } = loadUI();
+  const jobs = [
+    { status: 'pending', created_at: 100, queued_at: 400, estimated_time: 60 },
+    { status: 'processing', created_at: 200, eta: 500 },
+    { status: 'pending', created_at: 300, estimated_time: 30 },
+  ];
+  assert.equal(context.computeQueueEtas(jobs), 590);
+  assert.deepEqual(jobs.map(j => j.etaFromNow), [590, 500, 530]);
+});

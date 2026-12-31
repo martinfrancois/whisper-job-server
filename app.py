@@ -1855,14 +1855,16 @@ def index():
       return arr;
     }
     function computeQueueEtas(jobsArr) {
-      let cumulative = 0, totalQueueTime = 0;
+      let cumulative = 0;
       for (let j of jobsArr) {
-        if (["done", "failed", "cancelled"].includes(j.status)) { j.etaFromNow = 0; continue; }
-        if (j.status === "processing") { cumulative = j.eta || 0; j.etaFromNow = cumulative; }
-        else { cumulative += (j.estimated_time || 0); j.etaFromNow = cumulative; }
-        totalQueueTime = Math.max(totalQueueTime, j.etaFromNow);
+        if (["done", "failed", "cancelled", "deleting"].includes(j.status)) { j.etaFromNow = 0; continue; }
+        if (j.status === "processing") { cumulative += (j.eta || 0); j.etaFromNow = j.eta || 0; }
       }
-      return totalQueueTime;
+      // A restarted job waits at the end of the queue, whenever it was created.
+      const queuedAt = j => j.queued_at || j.created_at || 0;
+      const pending = jobsArr.filter(j => j.status === "pending").sort((a, b) => queuedAt(a) - queuedAt(b));
+      for (let j of pending) { cumulative += (j.estimated_time || 0); j.etaFromNow = cumulative; }
+      return cumulative;
     }
     function escapeHTML(value) {
       return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
@@ -2150,6 +2152,7 @@ def restart_job(job_id: str):
         (job.get("language") or "en"),
         job.get("model", MODEL_WHISPER),
     )
+    job["queued_at"] = time.time()
     # The manager's dict returns copies, so without this the job could be restarted twice.
     jobs[job_id] = job
     save_job_metadata(job_id, job)

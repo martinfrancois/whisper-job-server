@@ -537,6 +537,7 @@ def test_restart_saves_reprobed_audio_duration(app, client, monkeypatch):
     assert response.status_code == 200, response.text
     assert app.jobs[job_id]["status"] == "pending"
     assert app.jobs[job_id]["audio_duration"] == probed
+    assert app.jobs[job_id]["queued_at"] > app.jobs[job_id].get("created_at", 0)
     with open(os.path.join(app.JOB_BASE, job_id, "job_metadata.json"), encoding="utf-8") as handle:
         assert json.load(handle)["audio_duration"] == probed
     assert app.job_queue.get_nowait()["job_id"] == job_id
