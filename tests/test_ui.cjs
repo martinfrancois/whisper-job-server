@@ -144,6 +144,49 @@ test('submitForm stops before upload when form validation fails or no file is se
   assert.equal(xhrCreated, false);
 });
 
+test('a retry after a 401 that fails validation leaves the upload button usable', () => {
+  const requests = [];
+  let valid = true;
+  const uploadButton = { disabled: false };
+  const hidden = new Set(['hidden']);
+  const elements = {
+    uploadForm: { reportValidity: () => valid },
+    file: { files: [{}] },
+    uploadButton,
+    uploadProgress: { classList: { add: name => hidden.add(name), remove: name => hidden.delete(name) } },
+    progressBar: { style: {} },
+    progressText: { textContent: '' },
+  };
+  const context = vm.createContext({
+    document: { getElementById: id => elements[id], createElement: () => ({}), addEventListener: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {} },
+    prompt: () => 'token',
+    XMLHttpRequest: function () {
+      this.upload = {};
+      this.open = this.setRequestHeader = this.send = () => {};
+      requests.push(this);
+    },
+    FormData: function () {},
+  });
+  vm.runInContext(script, context);
+  context.submitForm();
+  assert.equal(uploadButton.disabled, true);
+
+  valid = false;
+  requests[0].status = 401;
+  requests[0].onload();
+  assert.equal(requests.length, 1);
+  assert.equal(uploadButton.disabled, false);
+  assert.ok(hidden.has('hidden'));
+
+  valid = true;
+  context.submitForm();
+  requests[1].status = 401;
+  requests[1].onload();
+  assert.equal(requests.length, 3);
+  assert.equal(uploadButton.disabled, true);
+});
+
 test('switches to Whisper for German and back to Parakeet for English', () => {
   const { context, elements, parakeetOption } = loadUI();
   elements.language.value = 'de';

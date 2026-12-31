@@ -2007,6 +2007,11 @@ def index():
         }
       };
       xhr.onload = function() {
+        // Reset first: a retry after a 401 can stop at validation.
+        progressDiv.classList.add("hidden");
+        uploadButton.disabled = false;
+        progressBar.style.width = "0%";
+        progressText.textContent = "0%";
         if (xhr.status === 200) {
           form.reset();
           syncModelWithLanguage();
@@ -2018,10 +2023,6 @@ def index():
           console.error("Upload failed:", xhr.responseText);
           alert("Upload failed: " + xhr.responseText);
         }
-        progressDiv.classList.add("hidden");
-        uploadButton.disabled = false;
-        progressBar.style.width = "0%";
-        progressText.textContent = "0%";
       };
       xhr.onerror = function() {
         console.error("Upload error");
