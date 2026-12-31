@@ -255,7 +255,7 @@ DIARIZATION_RETRY_MAX_SPEAKER_CAP = 8
 # ------------------------------------------------------
 # Helper: Save job metadata to file (filtering out ephemeral keys)
 # ------------------------------------------------------
-def save_job_metadata(job_id, job_info):
+def save_job_metadata(job_id, job_info, must_succeed=False):
     job_dir = os.path.join(JOB_BASE, job_id)
     metadata_file = os.path.join(job_dir, "job_metadata.json")
     # Do not persist ephemeral fields such as "progress" and "eta"
@@ -266,6 +266,8 @@ def save_job_metadata(job_id, job_info):
             json.dump(filtered_info, f)
     except Exception as e:
         logger.error(f"Failed to save metadata for job {job_id}: {e}")
+        if must_succeed:
+            raise
 
 # ------------------------------------------------------
 # Helper: Load jobs from disk at startup
@@ -2092,7 +2094,9 @@ def _prepare_upload(file: UploadFile, job_id: str, job_info: dict, cancelled: th
             duration_sec, job_info["mode"], job_info["language"], job_info["model"]
         )
         job_info["created_at"] = time.time()
-        save_job_metadata(job_id, job_info)
+        # The first write must land: without it a restart cannot tell what
+        # this job was, so fail the upload instead of queueing it.
+        save_job_metadata(job_id, job_info, must_succeed=True)
     finally:
         # A request cancelled more than once, as in a forced shutdown, stops waiting for this thread.
         if cancelled.is_set():
