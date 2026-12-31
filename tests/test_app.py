@@ -1129,3 +1129,35 @@ def test_background_progress_updater_does_not_overwrite_terminal_state(
         assert final_job["eta"] == 0
         assert "result_files" in final_job
     assert elapsed < 0.8
+
+
+def test_merge_transcripts_sorts_structured_segments_by_start(app):
+    left = [
+        {"start": 2.0, "end": 3.5, "text": " left ] later", "speaker": "Speaker 1"},
+        {"start": 0.0, "end": 1.0, "text": " left first", "speaker": "Speaker 1"},
+    ]
+    right = [
+        {"start": 2.0, "end": 3.0, "text": " right same start", "speaker": "Speaker 2"},
+        {"start": 1.0, "end": 2.0, "text": " right ] middle", "speaker": "Speaker 2"},
+    ]
+    plain, timestamped = app.merge_transcripts(left, right)
+    assert plain == [
+        "Speaker 1:  left first",
+        "Speaker 2:  right ] middle",
+        "Speaker 1:  left ] later",
+        "Speaker 2:  right same start",
+    ]
+    assert timestamped == [
+        "[0.00s - 1.00s] Speaker 1:  left first",
+        "[1.00s - 2.00s] Speaker 2:  right ] middle",
+        "[2.00s - 3.50s] Speaker 1:  left ] later",
+        "[2.00s - 3.00s] Speaker 2:  right same start",
+    ]
+
+
+def test_format_transcript_lines_without_speaker_preserves_text(app):
+    plain, timestamped = app.format_transcript_lines(
+        [{"start": 0.0, "end": 1.25, "text": " hello ] world"}]
+    )
+    assert plain == [" hello ] world"]
+    assert timestamped == ["[0.00s - 1.25s]  hello ] world"]

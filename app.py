@@ -727,6 +727,23 @@ def _kmeans_cosine(data_matrix: torch.Tensor, num_clusters: int, max_iter: int =
     return assignments, centroids
 
 
+def format_transcript_lines(segments):
+    """Format segments as (plain_lines, timestamped_lines).
+
+    Each segment is a mapping with ``start``, ``end`` and ``text``; a
+    ``speaker`` entry becomes a prefix. The text is used as-is, including
+    Whisper's leading space.
+    """
+    plain_lines, ts_lines = [], []
+    for seg in segments:
+        text = seg.get("text", "")
+        speaker = seg.get("speaker")
+        line = f"{speaker}: {text}" if speaker else text
+        plain_lines.append(line)
+        ts_lines.append(f"[{seg.get('start', 0.0):.2f}s - {seg.get('end', 0.0):.2f}s] {line}")
+    return plain_lines, ts_lines
+
+
 def finalize_diarization_segments(global_segments: list[dict], segment_infos: list[dict]) -> tuple[list[str], list[str], list[str]]:
     if not global_segments:
         return [], [], []
@@ -952,17 +969,12 @@ def finalize_diarization_segments(global_segments: list[dict], segment_infos: li
         if name and name not in speakers_detected:
             speakers_detected.append(name)
 
-    merged_plain: list[str] = []
-    merged_ts: list[str] = []
-    for seg in global_segments:
-        text = seg.get("text", "").strip()
-        if not text:
-            continue
-        speaker_name = seg.get("speaker")
-        merged_plain.append(f"{speaker_name}: {text}")
-        merged_ts.append(
-            f"[{seg.get('start', 0.0):.2f}s - {seg.get('end', 0.0):.2f}s] {speaker_name}: {text}"
-        )
+    structured = [
+        {**seg, "text": text}
+        for seg in global_segments
+        if (text := seg.get("text", "").strip())
+    ]
+    merged_plain, merged_ts = format_transcript_lines(structured)
 
     return merged_plain, merged_ts, speakers_detected
 
@@ -1457,16 +1469,12 @@ def process_job(shared_jobs, job_id: str, input_file_path: str, mode: str, langu
                 fp16=USE_FP16_INFERENCE,
             )
             segments = result.get("segments", [])
-            merged_plain, merged_ts = [], []
-            for seg in segments:
-                start, end, text = seg["start"], seg["end"], seg["text"]
-                merged_plain.append(text)
-                merged_ts.append(f"[{start:.2f}s - {end:.2f}s] {text}")
+            merged_plain, merged_ts = format_transcript_lines(segments)
         elif mode == MODE_STEREO:
             left_file, right_file = split_stereo(job_input_file, job_dir)
-            left_plain, left_ts = transcribe_audio(model, left_file, "Speaker 1", job_language)
-            right_plain, right_ts = transcribe_audio(model, right_file, "Speaker 2", job_language)
-            merged_plain, merged_ts = merge_transcripts((left_plain, left_ts), (right_plain, right_ts))
+            left_segments = transcribe_audio(model, left_file, "Speaker 1", job_language)
+            right_segments = transcribe_audio(model, right_file, "Speaker 2", job_language)
+            merged_plain, merged_ts = merge_transcripts(left_segments, right_segments)
         elif mode == MODE_DIARIZATION:
             sortformer_result = None
             if SORTFORMER_ENABLED:
@@ -1726,38 +1734,17 @@ def transcribe_audio(model, audio_file: str, speaker_label: str, language: str):
         fp16=USE_FP16_INFERENCE,
     )
     segments = result.get("segments", [])
-    plain_lines, ts_lines = [], []
-    for seg in segments:
-        start, end, text = seg["start"], seg["end"], seg["text"]
-        plain_lines.append(f"{speaker_label}: {text}")
-        ts_lines.append(f"[{start:.2f}s - {end:.2f}s] {speaker_label}: {text}")
-    return plain_lines, ts_lines
+    return [{**seg, "speaker": speaker_label} for seg in segments]
 
 # ------------------------------------------------------
 # Helper: Merge transcripts from left/right
 # ------------------------------------------------------
-def merge_transcripts(left_data, right_data):
-    def parse_ts(line: str) -> float:
-        try:
-            chunk = line.split("]")[0].lstrip("[")
-            start_str = chunk.split("s -")[0]
-            return float(start_str)
-        except:
-            return 0.0
-    left_ts = left_data[1]
-    right_ts = right_data[1]
-    combined = []
-    for l in left_ts:
-        combined.append({"line": l, "ts": parse_ts(l)})
-    for r in right_ts:
-        combined.append({"line": r, "ts": parse_ts(r)})
-    combined.sort(key=lambda x: x["ts"])
-    merged_ts = [c["line"] for c in combined]
-    merged_plain = []
-    for entry in combined:
-        parts = entry["line"].split("] ", 1)
-        merged_plain.append(parts[1] if len(parts) == 2 else entry["line"])
-    return merged_plain, merged_ts
+def merge_transcripts(left_segments, right_segments):
+    """Merge structured segments from the left/right channels, sorted by start."""
+    combined = sorted(
+        [*left_segments, *right_segments], key=lambda seg: seg.get("start", 0.0)
+    )
+    return format_transcript_lines(combined)
 
 # ------------------------------------------------------
 # Index HTML Endpoint (with inline JS)
