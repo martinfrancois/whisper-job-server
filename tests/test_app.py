@@ -223,6 +223,16 @@ def test_job_saved_without_model_stays_on_whisper(client, app):
     assert app.load_jobs_from_disk()[job_id]["model"] == "whisper"
 
 
+def test_whisper_estimate_uses_faster_than_realtime_history(app, monkeypatch):
+    monkeypatch.setattr(app, "runtime_history", {"one::en": {"avg_ratio": 0.2, "count": 5}})
+    assert app.estimate_runtime_seconds(100, "one", "en", "whisper") == 20
+
+
+def test_whisper_estimate_defaults_without_history(app, monkeypatch):
+    monkeypatch.setattr(app, "runtime_history", {})
+    assert app.estimate_runtime_seconds(100, app.MODE_STEREO, "en", "whisper") == 120
+
+
 def test_runtime_history_is_kept_per_model(app, monkeypatch):
     monkeypatch.setattr(app, "runtime_history", {"one::en": {"avg_ratio": 2.0, "count": 1}})
     monkeypatch.setattr(app, "save_runtime_history", lambda: None)

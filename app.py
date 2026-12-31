@@ -430,7 +430,7 @@ def estimate_runtime_seconds(duration_sec: float, mode: str, language: str, mode
         ratio = defaults.get((mode or "").lower(), 1.0)
     if model == MODEL_PARAKEET:
         return PARAKEET_STARTUP_SECONDS + duration_sec * ratio
-    return max(duration_sec * ratio, duration_sec)
+    return duration_sec * ratio
 
 
 def record_runtime_sample(mode: str, language: str, model: str, audio_duration: float, actual_runtime: float):
