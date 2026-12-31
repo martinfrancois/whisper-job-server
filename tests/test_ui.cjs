@@ -47,6 +47,23 @@ for (const field of ['original_filename', 'mode', 'language', 'model', 'status',
   });
 }
 
+for (const [progress, eta, expected] of [
+  [0, null, 'calculating...'],
+  [0, undefined, 'calculating...'],
+  [100, 0, 'finishing up...'],
+  [90, 1, 'finishing up...'],
+  [40, 75, '1m 15s'],
+]) {
+  test(`processing job at ${progress}% with ETA ${eta} shows ${expected}`, () => {
+    const { context, cards } = loadUI();
+    context.renderJobs({ synthetic: {
+      original_filename: 'tone.wav', mode: 'one', language: 'en', model: 'parakeet',
+      status: 'processing', progress, eta,
+    } });
+    assert.ok(cards[0].innerHTML.includes(`(ETA: ${expected})`));
+  });
+}
+
 test('retains job labels and download controls', () => {
   const { context, cards } = loadUI();
   context.renderJobs({ synthetic: {
