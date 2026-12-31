@@ -2064,33 +2064,39 @@ def index():
 def _prepare_upload(file: UploadFile, job_id: str, job_info: dict, cancelled: threading.Event):
     """Copy the spooled upload, probe it and persist metadata in one worker thread."""
     file_location = job_info["input_file"]
-    os.makedirs(os.path.dirname(file_location), exist_ok=True)
+    job_dir = os.path.dirname(file_location)
+    os.makedirs(job_dir, exist_ok=True)
     max_upload_bytes = MAX_UPLOAD_MB * BYTES_PER_MB
     received = 0
-    with open(file_location, "wb") as f:
-        while chunk := file.file.read(UPLOAD_CHUNK_BYTES):
-            if cancelled.is_set():
-                return
-            received += len(chunk)
-            if received > max_upload_bytes:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"Upload exceeds the limit of {MAX_UPLOAD_MB} MB.",
-                )
-            f.write(chunk)
-    if received == 0:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    if cancelled.is_set():
-        return
-    duration_sec = get_audio_duration(file_location)
-    if cancelled.is_set():
-        return
-    job_info["audio_duration"] = duration_sec
-    job_info["estimated_time"] = estimate_runtime_seconds(
-        duration_sec, job_info["mode"], job_info["language"], job_info["model"]
-    )
-    job_info["created_at"] = time.time()
-    save_job_metadata(job_id, job_info)
+    try:
+        with open(file_location, "wb") as f:
+            while chunk := file.file.read(UPLOAD_CHUNK_BYTES):
+                if cancelled.is_set():
+                    return
+                received += len(chunk)
+                if received > max_upload_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Upload exceeds the limit of {MAX_UPLOAD_MB} MB.",
+                    )
+                f.write(chunk)
+        if received == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        if cancelled.is_set():
+            return
+        duration_sec = get_audio_duration(file_location)
+        if cancelled.is_set():
+            return
+        job_info["audio_duration"] = duration_sec
+        job_info["estimated_time"] = estimate_runtime_seconds(
+            duration_sec, job_info["mode"], job_info["language"], job_info["model"]
+        )
+        job_info["created_at"] = time.time()
+        save_job_metadata(job_id, job_info)
+    finally:
+        # A request cancelled more than once, as in a forced shutdown, stops waiting for this thread.
+        if cancelled.is_set():
+            shutil.rmtree(job_dir, ignore_errors=True)
 
 
 @app.post("/upload", dependencies=[Depends(require_token)])
@@ -2134,8 +2140,12 @@ async def upload_file(
         # Cancelling the await cannot stop a running thread. Let it close the file
         # before removing the directory or letting FastAPI close the upload.
         cancelled.set()
-        await asyncio.gather(worker, return_exceptions=True)
-        await asyncio.to_thread(shutil.rmtree, job_dir, ignore_errors=True)
+        try:
+            await asyncio.gather(worker, return_exceptions=True)
+        finally:
+            # Submitted at once and shielded, so that another cancellation can't skip it.
+            removal = asyncio.get_running_loop().run_in_executor(None, shutil.rmtree, job_dir, True)
+            await asyncio.shield(removal)
         raise
 
     jobs[job_id] = job_info

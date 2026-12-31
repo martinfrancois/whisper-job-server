@@ -116,8 +116,8 @@ def test_failed_write_leaves_no_job_folder(app, client, monkeypatch):
 
 
 @pytest.mark.parametrize("stage", ["write", "probe", "metadata"])
-@pytest.mark.parametrize("cancel", [False, True])
-def test_upload_keeps_jobs_responsive(app, monkeypatch, stage, cancel):
+@pytest.mark.parametrize("cancellations", [0, 1, 2])
+def test_upload_keeps_jobs_responsive(app, monkeypatch, stage, cancellations):
     started = threading.Event()
     release = threading.Event()
 
@@ -158,22 +158,56 @@ def test_upload_keeps_jobs_responsive(app, monkeypatch, stage, cancel):
                 assert response.status_code == 200
                 assert response.json() == {}
                 assert not task.done()
-                if cancel:
+                for _ in range(cancellations):
                     task.cancel()
+                    # Let the upload start waiting for its worker before it is cancelled again.
+                    await asyncio.sleep(0.05)
             finally:
                 release.set()
-            if cancel:
+            if cancellations:
                 with pytest.raises(asyncio.CancelledError):
                     await task
-                assert app.jobs == {}
-                assert os.listdir(app.JOB_BASE) == []
-                assert app.job_queue.empty()
             else:
                 result = await task
                 assert result.status_code == 200
                 assert app.job_queue.get_nowait()["job_id"] == result.json()["job_id"]
 
+    # Returns only after the worker threads have finished.
     asyncio.run(run())
+    if cancellations:
+        assert app.jobs == {}
+        assert os.listdir(app.JOB_BASE) == []
+        assert app.job_queue.empty()
+
+
+def test_removing_a_refused_upload_keeps_jobs_responsive(app, monkeypatch):
+    monkeypatch.setattr(app, "MAX_UPLOAD_MB", 0)
+    started = threading.Event()
+    release = threading.Event()
+    rmtree = shutil.rmtree
+
+    def slow_rmtree(*args, **kwargs):
+        started.set()
+        assert release.wait(timeout=5), "cleanup blocked the event loop"
+        rmtree(*args, **kwargs)
+
+    monkeypatch.setattr(app.shutil, "rmtree", slow_rmtree)
+
+    async def run():
+        transport = httpx2.ASGITransport(app=app.app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            files = {"file": ("tone.wav", EXAMPLE_WAV.read_bytes())}
+            task = asyncio.create_task(client.post("/upload", files=files, data={"mode": "one"}))
+            try:
+                assert await asyncio.to_thread(started.wait, 5)
+                assert (await client.get("/jobs")).status_code == 200
+                assert not task.done()
+            finally:
+                release.set()
+            assert (await task).status_code == 413
+
+    asyncio.run(run())
+    assert os.listdir(app.JOB_BASE) == []
 
 
 def test_token_required_when_configured(app, client, monkeypatch):
