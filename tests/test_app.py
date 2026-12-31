@@ -1,3 +1,4 @@
+import asyncio
 import errno
 import io
 import json
@@ -10,7 +11,9 @@ import threading
 import time
 import types
 import wave
+from contextlib import contextmanager
 
+import httpx2
 import numpy as np
 import pytest
 
@@ -110,6 +113,67 @@ def test_failed_write_leaves_no_job_folder(app, client, monkeypatch):
     assert app.jobs == {}
     assert os.listdir(app.JOB_BASE) == []
     assert app.job_queue.empty()
+
+
+@pytest.mark.parametrize("stage", ["write", "probe", "metadata"])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_upload_keeps_jobs_responsive(app, monkeypatch, stage, cancel):
+    started = threading.Event()
+    release = threading.Event()
+
+    def block():
+        started.set()
+        assert release.wait(timeout=5), "upload blocked the event loop"
+
+    if stage == "write":
+        @contextmanager
+        def slow_open(path, mode, **kwargs):
+            with open(path, mode, **kwargs) as f:
+                def slow_write(chunk):
+                    block()
+                    return f.write(chunk)
+
+                yield types.SimpleNamespace(write=slow_write) if mode == "wb" else f
+
+        monkeypatch.setattr(app, "open", slow_open, raising=False)
+    else:
+        name = "get_audio_duration" if stage == "probe" else "save_job_metadata"
+        original = getattr(app, name)
+
+        def slow_call(*args):
+            block()
+            return original(*args)
+
+        monkeypatch.setattr(app, name, slow_call)
+
+    async def run():
+        # Both requests must share one loop. Separate TestClient calls can mask a stall.
+        transport = httpx2.ASGITransport(app=app.app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            files = {"file": ("tone.wav", EXAMPLE_WAV.read_bytes())}
+            task = asyncio.create_task(client.post("/upload", files=files, data={"mode": "one"}))
+            try:
+                assert await asyncio.to_thread(started.wait, 5)
+                response = await asyncio.wait_for(client.get("/jobs"), timeout=5)
+                assert response.status_code == 200
+                assert response.json() == {}
+                assert not task.done()
+                if cancel:
+                    task.cancel()
+            finally:
+                release.set()
+            if cancel:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert app.jobs == {}
+                assert os.listdir(app.JOB_BASE) == []
+                assert app.job_queue.empty()
+            else:
+                result = await task
+                assert result.status_code == 200
+                assert app.job_queue.get_nowait()["job_id"] == result.json()["job_id"]
+
+    asyncio.run(run())
 
 
 def test_token_required_when_configured(app, client, monkeypatch):

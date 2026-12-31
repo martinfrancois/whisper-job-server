@@ -2061,6 +2061,38 @@ def index():
 # ------------------------------------------------------
 # Upload Endpoint
 # ------------------------------------------------------
+def _prepare_upload(file: UploadFile, job_id: str, job_info: dict, cancelled: threading.Event):
+    """Copy the spooled upload, probe it and persist metadata in one worker thread."""
+    file_location = job_info["input_file"]
+    os.makedirs(os.path.dirname(file_location), exist_ok=True)
+    max_upload_bytes = MAX_UPLOAD_MB * BYTES_PER_MB
+    received = 0
+    with open(file_location, "wb") as f:
+        while chunk := file.file.read(UPLOAD_CHUNK_BYTES):
+            if cancelled.is_set():
+                return
+            received += len(chunk)
+            if received > max_upload_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Upload exceeds the limit of {MAX_UPLOAD_MB} MB.",
+                )
+            f.write(chunk)
+    if received == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if cancelled.is_set():
+        return
+    duration_sec = get_audio_duration(file_location)
+    if cancelled.is_set():
+        return
+    job_info["audio_duration"] = duration_sec
+    job_info["estimated_time"] = estimate_runtime_seconds(
+        duration_sec, job_info["mode"], job_info["language"], job_info["model"]
+    )
+    job_info["created_at"] = time.time()
+    save_job_metadata(job_id, job_info)
+
+
 @app.post("/upload", dependencies=[Depends(require_token)])
 async def upload_file(
     file: UploadFile = File(...),
@@ -2083,27 +2115,6 @@ async def upload_file(
     # Both path parts are generated here; the check keeps it that way if that ever changes.
     if Path(JOB_BASE).resolve() not in Path(file_location).resolve().parents:
         raise HTTPException(status_code=400, detail="Invalid upload path.")
-    os.makedirs(job_dir, exist_ok=True)
-    max_upload_bytes = MAX_UPLOAD_MB * BYTES_PER_MB
-    received = 0
-    try:
-        with open(file_location, "wb") as f:
-            while chunk := await file.read(UPLOAD_CHUNK_BYTES):
-                received += len(chunk)
-                if received > max_upload_bytes:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"Upload exceeds the limit of {MAX_UPLOAD_MB} MB.",
-                    )
-                f.write(chunk)
-        if received == 0:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    # BaseException so that a cancelled request also leaves no half-written job folder.
-    except BaseException:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        raise
-    duration_sec = get_audio_duration(file_location)
-    estimated_time = estimate_runtime_seconds(duration_sec, selected_mode, selected_language, selected_model)
     job_info = {
         "status": "pending",
         "input_file": file_location,
@@ -2114,12 +2125,20 @@ async def upload_file(
         "progress": 0,
         "eta": None,
         "error": None,
-        "audio_duration": duration_sec,
-        "estimated_time": estimated_time,
-        "created_at": time.time()
     }
+    cancelled = threading.Event()
+    worker = asyncio.create_task(asyncio.to_thread(_prepare_upload, file, job_id, job_info, cancelled))
+    try:
+        await asyncio.shield(worker)
+    except BaseException:
+        # Cancelling the await cannot stop a running thread. Let it close the file
+        # before removing the directory or letting FastAPI close the upload.
+        cancelled.set()
+        await asyncio.gather(worker, return_exceptions=True)
+        await asyncio.to_thread(shutil.rmtree, job_dir, ignore_errors=True)
+        raise
+
     jobs[job_id] = job_info
-    save_job_metadata(job_id, job_info)
     job_queue.put({
         "job_id": job_id,
         "file_location": file_location,
