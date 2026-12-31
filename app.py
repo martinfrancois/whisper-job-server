@@ -2209,18 +2209,22 @@ def restart_job(job_id: str):
 # ------------------------------------------------------
 @app.get("/remove/{job_id}", dependencies=[Depends(require_token)])
 def remove_job(job_id: str):
-    if job_id not in jobs:
-        raise HTTPException(status_code=404, detail="Job not found")
     job = jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     job["status"] = "deleting"
+    # The manager's dict returns copies, so without this the job table never shows "deleting".
     jobs[job_id] = job
-    save_job_metadata(job_id, job)
+
+    def ignore_missing(_function, _path, error):
+        # A second removal of the same job may have deleted this entry already.
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
     def delete_job():
         job_dir = os.path.join(JOB_BASE, job_id)
         try:
-            shutil.rmtree(job_dir)
+            shutil.rmtree(job_dir, onexc=ignore_missing)
         except Exception as e:
             logger.error(f"Error deleting job folder {job_id}: {e}")
         proc = job_processes.pop(job_id, None)
