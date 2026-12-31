@@ -124,8 +124,18 @@ def test_failed_metadata_write_fails_the_upload(app, client, monkeypatch):
         return real_open(path, *args, **kwargs)
 
     monkeypatch.setattr(app, "open", failing_open, raising=False)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError) as excinfo:
         upload(client)
+    assert excinfo.value.errno == errno.ENOSPC
+    assert app.jobs == {}
+    assert os.listdir(app.JOB_BASE) == []
+    assert app.job_queue.empty()
+
+    # The same failure over HTTP is a 500, not a 200 with a job id.
+    from fastapi.testclient import TestClient
+
+    response = upload(TestClient(app.app, raise_server_exceptions=False))
+    assert response.status_code == 500
     assert app.jobs == {}
     assert os.listdir(app.JOB_BASE) == []
     assert app.job_queue.empty()
