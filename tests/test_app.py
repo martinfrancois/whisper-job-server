@@ -31,6 +31,16 @@ def upload(client, filename="tone.wav", data=None, headers=None, mode="one", lan
     )
 
 
+class ManagerDict(dict):
+    """Returns copies like the multiprocessing manager's dict the server uses."""
+
+    def __getitem__(self, key):
+        return dict(super().__getitem__(key))
+
+    def get(self, key, default=None):
+        return self[key] if key in self else default
+
+
 def test_job_listing_on_empty_queue(client):
     response = client.get("/jobs")
     assert response.status_code == 200
@@ -579,12 +589,6 @@ def test_delete_job_audio_files_removes_segments_and_keeps_transcripts(app, tmp_
 def test_failed_job_keeps_upload_for_restart(fake_ml_stack, client, monkeypatch):
     app = fake_ml_stack
 
-    class ManagerDict(dict):
-        """Returns copies like the multiprocessing manager's dict the server uses."""
-
-        def __getitem__(self, key):
-            return dict(super().__getitem__(key))
-
     monkeypatch.setattr(app, "jobs", ManagerDict())
 
     def fail_to_load(name):
@@ -660,12 +664,6 @@ def test_restart_rejects_unknown_mode_without_queueing(app, client):
 
 @pytest.mark.skipif(shutil.which("ffprobe") is None, reason="ffprobe not installed")
 def test_restart_saves_reprobed_audio_duration(app, client, monkeypatch):
-    class ManagerDict(dict):
-        """Returns copies like the multiprocessing manager's dict the server uses."""
-
-        def __getitem__(self, key):
-            return dict(super().__getitem__(key))
-
     monkeypatch.setattr(app, "jobs", ManagerDict())
     job_id = "reprobe-duration"
     input_file = os.path.join(app.JOB_BASE, job_id, "clip.wav")
@@ -972,6 +970,38 @@ def test_remove_deletes_a_real_job_and_its_folder(app, client):
         time.sleep(0.05)
     assert job_id not in app.jobs
     assert not os.path.exists(job_dir)
+
+
+def test_remove_shows_deleting_and_tolerates_a_second_request(app, client, monkeypatch, caplog):
+    monkeypatch.setattr(app, "jobs", ManagerDict())
+    crashes = []
+    monkeypatch.setattr(threading, "excepthook", crashes.append)
+    release = threading.Event()
+    real_rmtree = shutil.rmtree
+
+    def paused_rmtree(*args, **kwargs):
+        assert release.wait(5)
+        real_rmtree(*args, **kwargs)
+
+    monkeypatch.setattr(app.shutil, "rmtree", paused_rmtree)
+    job_id = upload(client).json()["job_id"]
+    job_dir = os.path.join(app.JOB_BASE, job_id)
+    before = set(threading.enumerate())
+
+    for _ in range(2):
+        assert client.get(f"/remove/{job_id}").status_code == 200
+        assert app.jobs[job_id]["status"] == "deleting"
+    removals = [thread for thread in set(threading.enumerate()) - before if "delete_job" in thread.name]
+    assert len(removals) == 2
+    release.set()
+    for thread in removals:
+        thread.join(5)
+
+    assert job_id not in app.jobs
+    assert not os.path.exists(job_dir)
+    assert crashes == []
+    assert "Error deleting job folder" not in caplog.text
+    assert client.get(f"/remove/{job_id}").status_code == 404
 
 
 def test_websocket_sends_the_current_job_table(app, client):
