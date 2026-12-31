@@ -115,6 +115,32 @@ def test_failed_write_leaves_no_job_folder(app, client, monkeypatch):
     assert app.job_queue.empty()
 
 
+def test_failed_metadata_write_fails_the_upload(app, client, monkeypatch):
+    real_open = open
+
+    def failing_open(path, *args, **kwargs):
+        if os.path.basename(str(path)) == "job_metadata.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(app, "open", failing_open, raising=False)
+    with pytest.raises(OSError):
+        upload(client)
+    assert app.jobs == {}
+    assert os.listdir(app.JOB_BASE) == []
+    assert app.job_queue.empty()
+
+
+def test_failed_metadata_write_keeps_a_running_job_alive(app, monkeypatch):
+    # Later writes stay best-effort: a job that is already running must not
+    # die because one metadata update could not be saved.
+    def failing_open(path, *args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(app, "open", failing_open, raising=False)
+    app.save_job_metadata("some-job", {"status": "processing"})
+
+
 @pytest.mark.parametrize("stage", ["write", "probe", "metadata"])
 @pytest.mark.parametrize("cancellations", [0, 1, 2])
 def test_upload_keeps_jobs_responsive(app, monkeypatch, stage, cancellations):
@@ -140,9 +166,9 @@ def test_upload_keeps_jobs_responsive(app, monkeypatch, stage, cancellations):
         name = "get_audio_duration" if stage == "probe" else "save_job_metadata"
         original = getattr(app, name)
 
-        def slow_call(*args):
+        def slow_call(*args, **kwargs):
             block()
-            return original(*args)
+            return original(*args, **kwargs)
 
         monkeypatch.setattr(app, name, slow_call)
 
