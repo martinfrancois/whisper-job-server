@@ -1246,6 +1246,25 @@ async def lifespan(app: FastAPI):
 # Create FastAPI App and Add Middleware
 # ------------------------------------------------------
 app = FastAPI(lifespan=lifespan)
+default_openapi = app.openapi
+
+
+def openapi_with_required_mode():
+    """Show the upload mode as required in the API docs.
+
+    The endpoint declares an empty default so that it can answer a missing mode
+    with its own 400, which FastAPI would otherwise document as optional.
+    """
+    schema = default_openapi()
+    upload_body = schema["components"]["schemas"]["Body_upload_file_upload_post"]
+    if "mode" not in upload_body["required"]:
+        upload_body["required"].append("mode")
+        del upload_body["properties"]["mode"]["default"]
+        upload_body["properties"]["mode"]["enum"] = list(MODES)
+    return schema
+
+
+app.openapi = openapi_with_required_mode
 if CORS_ORIGINS:
     app.add_middleware(
         CORSMiddleware,

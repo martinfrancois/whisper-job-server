@@ -323,6 +323,14 @@ def test_upload_accepts_and_normalizes_valid_mode(client, app, raw_mode, expecte
     assert app.job_queue.get_nowait()["mode"] == expected
 
 
+def test_api_docs_show_the_upload_mode_as_required(client):
+    for _ in range(2):
+        body = client.get("/openapi.json").json()["components"]["schemas"]["Body_upload_file_upload_post"]
+        assert body["required"] == ["file", "mode"]
+        assert body["properties"]["mode"]["enum"] == ["one", "stereo", "diarization"]
+        assert "default" not in body["properties"]["mode"]
+
+
 @pytest.mark.parametrize("invalid_mode", ["invalid", "", "   ", "two"])
 def test_upload_rejects_invalid_mode(client, app, invalid_mode):
     response = upload(client, mode=invalid_mode)
