@@ -1349,9 +1349,9 @@ def select_mode(mode: str | None) -> str:
 
 def select_model(model: str | None, language: str) -> str:
     """Return the model for an upload, defaulting to Parakeet for English and Whisper for the rest."""
-    if not model:
+    selected = (model or "").strip().lower()
+    if not selected:
         return MODEL_PARAKEET if language == "en" else MODEL_WHISPER
-    selected = model.lower()
     if selected not in MODELS:
         raise HTTPException(status_code=400, detail="Unknown model. Accepted models: " + ", ".join(MODELS))
     if selected == MODEL_PARAKEET and language != "en":
@@ -2143,7 +2143,7 @@ async def upload_file(
     model: str = Form("")
 ):
     job_id = str(uuid.uuid4())
-    selected_language = (language or "en").lower()
+    selected_language = (language or "").strip().lower() or "en"
     display_name = safe_display_name(file.filename)
     extension = upload_extension(file.filename)
     selected_mode = select_mode(mode)
