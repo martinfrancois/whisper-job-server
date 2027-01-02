@@ -12,6 +12,7 @@ import subprocess
 import time
 import asyncio
 import threading
+import tempfile
 import wave
 import multiprocessing
 from multiprocessing import Event
@@ -252,6 +253,27 @@ DIARIZATION_RETRY_MIN_DURATION = 120.0  # seconds
 DIARIZATION_RETRY_MIN_SPEAKERS = 2
 DIARIZATION_RETRY_MAX_SPEAKER_CAP = 8
 
+
+def _atomic_json_write(filename, value):
+    """Replace a JSON file only after a complete write in the same directory."""
+    destination = Path(filename)
+    temp_path = None
+    try:
+        # Unique sibling files keep concurrent writers from sharing a temporary
+        # path. Close the handle before replacing (also required on Windows).
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=destination.parent,
+            prefix=f".{destination.name}.", suffix=".tmp", delete=False,
+        ) as f:
+            temp_path = Path(f.name)
+            json.dump(value, f)
+        os.replace(temp_path, destination)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
 # ------------------------------------------------------
 # Helper: Save job metadata to file (filtering out ephemeral keys)
 # ------------------------------------------------------
@@ -262,8 +284,7 @@ def save_job_metadata(job_id, job_info, must_succeed=False):
     ephemeral_keys = {"progress", "eta", "progress_strategy", "segments_total", "segments_completed"}
     filtered_info = {k: v for k, v in job_info.items() if k not in ephemeral_keys}
     try:
-        with open(metadata_file, "w", encoding="utf-8") as f:
-            json.dump(filtered_info, f)
+        _atomic_json_write(metadata_file, filtered_info)
     except Exception as e:
         logger.error(f"Failed to save metadata for job {job_id}: {e}")
         if must_succeed:
@@ -293,6 +314,10 @@ def load_jobs_from_disk():
                 files = os.listdir(job_dir)
                 input_file = None
                 for f in files:
+                    # A killed process may have left its unfinished metadata
+                    # sibling behind before the first atomic replacement.
+                    if f.startswith(".job_metadata.json.") and f.endswith(".tmp"):
+                        continue
                     if f not in ("input.wav", "output_without_timestamps.txt", "output_with_timestamps.txt", "job_metadata.json"):
                         input_file = os.path.join(job_dir, f)
                         break
@@ -353,10 +378,7 @@ def save_runtime_history():
     try:
         with runtime_history_lock:
             snapshot = dict(runtime_history)
-        tmp_path = f"{RUNTIME_HISTORY_FILE}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(snapshot, f)
-        os.replace(tmp_path, RUNTIME_HISTORY_FILE)
+        _atomic_json_write(RUNTIME_HISTORY_FILE, snapshot)
     except Exception as exc:
         logger.error(f"Failed to persist runtime history: {exc}", exc_info=True)
 
