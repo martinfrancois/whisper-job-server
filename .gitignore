@@ -17,7 +17,7 @@ venv/
 /jobs/
 /logs/
 /runtime_history.json
-/runtime_history.json.tmp
+/.runtime_history.json.*.tmp
 
 # Diarization pipeline checkout, see README
 pyannote-speaker-diarization-community-1/
