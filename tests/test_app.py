@@ -429,6 +429,27 @@ def test_upload_selects_model(client, app, language, model, expected):
     assert app.jobs[response.json()["job_id"]]["model"] == expected
 
 
+@pytest.mark.parametrize(
+    ("language", "model", "expected_language", "expected_model"),
+    [
+        (" en ", None, "en", "parakeet"),
+        ("   ", None, "en", "parakeet"),
+        ("en", " whisper ", "en", "whisper"),
+        ("en", "   ", "en", "parakeet"),
+        (" de ", " whisper ", "de", "whisper"),
+        ("de", "   ", "de", "whisper"),
+    ],
+)
+def test_upload_strips_language_and_model_whitespace(
+    client, app, language, model, expected_language, expected_model
+):
+    response = upload(client, language=language, model=model)
+    assert response.status_code == 200, response.text
+    job = app.jobs[response.json()["job_id"]]
+    assert job["language"] == expected_language
+    assert job["model"] == expected_model
+
+
 @pytest.mark.parametrize(("language", "model"), [("de", "parakeet"), ("en", "unknown")])
 def test_upload_rejects_unusable_model(client, app, language, model):
     assert upload(client, language=language, model=model).status_code == 400
