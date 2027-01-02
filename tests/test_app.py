@@ -12,6 +12,7 @@ import time
 import types
 import wave
 from contextlib import contextmanager
+from pathlib import Path
 
 import httpx2
 import numpy as np
@@ -125,15 +126,142 @@ def test_failed_write_leaves_no_job_folder(app, client, monkeypatch):
     assert app.job_queue.empty()
 
 
+def test_job_metadata_is_replaced_from_a_closed_sibling_file(app, monkeypatch):
+    job_dir = Path(app.JOB_BASE) / "job-atomic"
+    job_dir.mkdir()
+    destination = job_dir / "job_metadata.json"
+    previous = {"status": "pending", "original_filename": "tone.wav"}
+    destination.write_text(json.dumps(previous), encoding="utf-8")
+    original_replace = os.replace
+    replaces = []
+
+    def replace(source, target):
+        source, target = Path(source), Path(target)
+        assert target == destination
+        assert source.parent.resolve() == destination.parent.resolve()
+        assert source != destination
+        assert json.loads(target.read_text(encoding="utf-8")) == previous
+        assert json.loads(source.read_text(encoding="utf-8")) == {"status": "done"}
+        replaces.append(source)
+        return original_replace(source, target)
+
+    monkeypatch.setattr(app.os, "replace", replace)
+    app.save_job_metadata("job-atomic", {"status": "done", "progress": 100, "eta": 0})
+    assert len(replaces) == 1
+    assert json.loads(destination.read_text(encoding="utf-8")) == {"status": "done"}
+    assert list(job_dir.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("must_succeed", [True, False])
+@pytest.mark.parametrize("stage", ["partial-write", "replace"])
+def test_failed_metadata_atomic_save_preserves_previous_bytes(app, monkeypatch, must_succeed, stage):
+    job_dir = Path(app.JOB_BASE) / "job-atomic"
+    job_dir.mkdir()
+    destination = job_dir / "job_metadata.json"
+    previous = b'{"status": "processing", "original_filename": "tone.wav"}'
+    destination.write_bytes(previous)
+
+    def fail(*args):
+        raise OSError(errno.ENOSPC, "simulated disk failure")
+
+    if stage == "partial-write":
+        def partial_dump(value, file):
+            file.write('{"status":')
+            fail()
+        monkeypatch.setattr(app.json, "dump", partial_dump)
+    else:
+        monkeypatch.setattr(app.os, "replace", fail)
+
+    if must_succeed:
+        with pytest.raises(OSError, match="simulated disk failure"):
+            app.save_job_metadata("job-atomic", {"status": "done"}, must_succeed=True)
+    else:
+        app.save_job_metadata("job-atomic", {"status": "done"})
+    assert destination.read_bytes() == previous
+    assert list(job_dir.iterdir()) == [destination]
+
+
+def test_concurrent_job_metadata_writes_use_separate_temporary_files(app, monkeypatch):
+    job_dir = Path(app.JOB_BASE) / "job-atomic"
+    job_dir.mkdir()
+    destination = job_dir / "job_metadata.json"
+    original_replace = os.replace
+    barrier = threading.Barrier(2)
+    sources = []
+    failures = []
+
+    def replace(source, target):
+        sources.append(Path(source))
+        barrier.wait(timeout=5)
+        return original_replace(source, target)
+
+    def save(status):
+        try:
+            app.save_job_metadata("job-atomic", {"status": status}, must_succeed=True)
+        except Exception as exc:
+            failures.append(exc)
+
+    monkeypatch.setattr(app.os, "replace", replace)
+    threads = [threading.Thread(target=save, args=(status,)) for status in ("pending", "done")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert not any(thread.is_alive() for thread in threads)
+    assert failures == []
+    assert len(set(sources)) == 2
+    assert json.loads(destination.read_text(encoding="utf-8"))["status"] in ("pending", "done")
+    assert list(job_dir.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("has_upload", [True, False])
+def test_abandoned_metadata_temp_is_not_recovered_as_audio(app, monkeypatch, has_upload):
+    job_dir = Path(app.JOB_BASE) / "job-atomic"
+    job_dir.mkdir()
+    orphan = job_dir / ".job_metadata.json.abandoned.tmp"
+    orphan.write_bytes(b'{"status":')
+    audio = job_dir / "upload.wav"
+    if has_upload:
+        audio.write_bytes(b"synthetic audio")
+    original_listdir = os.listdir
+
+    def listdir(path):
+        if Path(path) == job_dir:
+            return [orphan.name] + ([audio.name] if has_upload else [])
+        return original_listdir(path)
+
+    monkeypatch.setattr(app.os, "listdir", listdir)
+    recovered = app.load_jobs_from_disk()["job-atomic"]
+    assert recovered["input_file"] == (str(audio) if has_upload else "")
+    assert orphan.exists()  # Do not delete an unknown or still-in-use file at startup.
+
+
+def test_failed_runtime_history_atomic_save_cleans_up_temporary_file(app, monkeypatch, tmp_path):
+    destination = tmp_path / "runtime_history.json"
+    previous = b'{"one::en": {"avg_ratio": 1.0, "count": 1}}'
+    destination.write_bytes(previous)
+    monkeypatch.setattr(app, "RUNTIME_HISTORY_FILE", str(destination))
+    monkeypatch.setattr(app, "runtime_history", {"one::en": {"avg_ratio": 2.0, "count": 2}})
+
+    def partial_dump(value, file):
+        file.write('{"one::en":')
+        raise OSError(errno.ENOSPC, "simulated disk failure")
+
+    monkeypatch.setattr(app.json, "dump", partial_dump)
+    app.save_runtime_history()
+    assert destination.read_bytes() == previous
+    assert list(tmp_path.iterdir()) == [destination]
+
+
 def test_failed_metadata_write_fails_the_upload(app, client, monkeypatch):
-    real_open = open
+    real_replace = os.replace
 
-    def failing_open(path, *args, **kwargs):
-        if os.path.basename(str(path)) == "job_metadata.json":
+    def failing_replace(source, target):
+        if os.path.basename(str(target)) == "job_metadata.json":
             raise OSError(errno.ENOSPC, "No space left on device")
-        return real_open(path, *args, **kwargs)
+        return real_replace(source, target)
 
-    monkeypatch.setattr(app, "open", failing_open, raising=False)
+    monkeypatch.setattr(app.os, "replace", failing_replace)
     with pytest.raises(OSError) as excinfo:
         upload(client)
     assert excinfo.value.errno == errno.ENOSPC
@@ -154,11 +282,15 @@ def test_failed_metadata_write_fails_the_upload(app, client, monkeypatch):
 def test_failed_metadata_write_keeps_a_running_job_alive(app, monkeypatch):
     # Later writes stay best-effort: a job that is already running must not
     # die because one metadata update could not be saved.
-    def failing_open(path, *args, **kwargs):
+    job_dir = Path(app.JOB_BASE) / "some-job"
+    job_dir.mkdir()
+
+    def failing_replace(source, target):
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(app, "open", failing_open, raising=False)
+    monkeypatch.setattr(app.os, "replace", failing_replace)
     app.save_job_metadata("some-job", {"status": "processing"})
+    assert list(job_dir.iterdir()) == []
 
 
 @pytest.mark.parametrize("stage", ["write", "probe", "metadata"])
